@@ -1296,7 +1296,8 @@ class GameState {
     const fromK = keyQR(from.q, from.r);
     let k = keyQR(to.q, to.r);
     const path=[];
-    while(k && k!==fromK){
+    let maxIter = 1000;
+    while(k && k!==fromK && maxIter-- > 0){
       const [q, r] = k.split(",").map(Number);
       path.push({q, r});
       k = prev.get(k);
@@ -1413,7 +1414,9 @@ class GameState {
     this.capture.set(k, cap);
 
     const kind = this.tileKind(q,r);
-    this.addLog(`${TEAM_NAME[unit.team]} INF captures ${kind?.toUpperCase()||"site"} at (${q},${r}) — CP ${Math.max(0,cap.cp)}/10`, "info");
+    if (cap.cp > 0) {
+      this.addLog(`${TEAM_NAME[unit.team]} INF captures ${kind?.toUpperCase()||"site"} at (${q},${r}) — CP ${cap.cp}/10`, "info");
+    }
 
     if (cap.cp<=0){
       this.setTileOwner(q,r, unit.team);
@@ -3549,6 +3552,12 @@ class Renderer3D {
     const dx = enemyPos.x - playerPos.x;
     const dz = enemyPos.z - playerPos.z;
     const dist = Math.sqrt(dx * dx + dz * dz);
+    if (dist < 0.001) {
+      // HQs at same position - use default camera orientation
+      this.camera.position.set(playerPos.x, 18, playerPos.z + 16);
+      this.controls.target.copy(playerPos);
+      return;
+    }
     const dirX = dx / dist;
     const dirZ = dz / dist;
 
@@ -4257,7 +4266,7 @@ class ThreatMap {
     const enemies = state.enemyOf(this.forTeam);
 
     for (const enemy of enemies) {
-      if (enemy.hp <= 0 || enemy.spent) continue;
+      if (enemy.hp <= 0) continue;
       const reach = state.computeReachable(enemy);
       const ut = UnitTypes[enemy.type];
 
