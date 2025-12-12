@@ -515,6 +515,11 @@ const TerrainTypes = {
   H: { name:"HQ",      def:2, h:0.12, color:0x5a3b64, capturable:true, income:1000, kind:"hq" },
 };
 
+const HEALING_CONFIG = {
+  amount: 2,
+  terrainKinds: new Set(["base", "factory", "hq"])
+};
+
 const MoveType = { FOOT:"foot", WHEEL:"wheel", TREAD:"tread", AIR:"air" };
 
 const MoveCost = {
@@ -1183,7 +1188,7 @@ class GameState {
     this.side = TEAM.PLAYER;
     this.objective = mission.objective || "";
     this.addLog(`Mission started: ${mission.name}`);
-    this.startTurnIncomeAndReady();
+    this.lastHealEvents = this.startTurnIncomeAndReady();
     this.checkGameOver();
   }
 
@@ -1203,13 +1208,30 @@ class GameState {
     this.funds[this.side] += income[this.side];
     this.addLog(`${TEAM_NAME[this.side]} income +${income[this.side]} (${formatFunds(this.funds[this.side])}).`, "info");
 
-    // ready units for side
+    const healEvents = [];
+
+    // ready units for side and apply healing
     for (const u of this.unitsOf(this.side)){
       u.spent = false;
       u.movedFrom = null;
       u.attacked = false;
       u.movementUsed = 0;
+
+      // Healing: check if unit is on friendly healing terrain
+      const terrain = this.tAt(u.q, u.r);
+      const info = TerrainTypes[terrain];
+      if (info?.kind && HEALING_CONFIG.terrainKinds.has(info.kind)) {
+        const tileOwner = this.tileOwner(u.q, u.r);
+        if (tileOwner === u.team && u.hp < 10) {
+          const healAmt = Math.min(HEALING_CONFIG.amount, 10 - u.hp);
+          u.hp += healAmt;
+          healEvents.push({ unitId: u.id, q: u.q, r: u.r, amount: healAmt });
+          this.addLog(`${UnitTypes[u.type].name}#${u.id} heals +${healAmt} HP on ${info.name}.`, "info");
+        }
+      }
     }
+
+    return healEvents;
   }
 
   endTurn() {
@@ -1218,7 +1240,7 @@ class GameState {
     // Here we just swap sides.
     this.side = (this.side===TEAM.PLAYER)?TEAM.AI:TEAM.PLAYER;
     if (this.side===TEAM.PLAYER) this.turn++;
-    this.startTurnIncomeAndReady();
+    this.lastHealEvents = this.startTurnIncomeAndReady();
     this.checkGameOver();
   }
 
@@ -3926,6 +3948,37 @@ class Renderer3D {
     });
   }
 
+  // Spawn floating heal number (green, positive)
+  spawnHealNumber(worldPos, healAmount) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 32;
+    const ctx = canvas.getContext('2d');
+    ctx.font = 'bold 24px system-ui';
+    ctx.fillStyle = '#66ff88';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 3;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const text = `+${healAmount}`;
+    ctx.strokeText(text, 32, 16);
+    ctx.fillText(text, 32, 16);
+
+    const texture = new THREE.CanvasTexture(canvas);
+    const material = new THREE.SpriteMaterial({ map: texture, transparent: true });
+    const sprite = new THREE.Sprite(material);
+    sprite.scale.set(0.5, 0.25, 1);
+    sprite.position.copy(worldPos);
+    sprite.position.y += 0.4;
+
+    this.vfxGroup.add(sprite);
+    this.damageNumbers.push({
+      sprite,
+      life: 0.8,
+      vel: new THREE.Vector3((Math.random() - 0.5) * 0.3, 1.2, (Math.random() - 0.5) * 0.3)
+    });
+  }
+
   // Spawn muzzle flash effect
   spawnMuzzleFlash(worldPos, targetPos) {
     const group = new THREE.Group();
@@ -5580,6 +5633,14 @@ class GameController {
     if (this.state.gameOver) this.onGameOver();
   }
 
+  showHealEffects(healEvents) {
+    if (!healEvents?.length) return;
+    for (const evt of healEvents) {
+      const pos = this.renderer.worldPosForTile(this.state, evt.q, evt.r);
+      this.renderer.spawnHealNumber(pos, evt.amount);
+    }
+  }
+
   updateHighlights(){
     this.renderer.clearHighlights();
     this.reach = null;
@@ -5642,6 +5703,7 @@ class GameController {
     }
 
     this.state.endTurn();
+    this.showHealEffects(this.state.lastHealEvents);
     saveAutosave(this.state.toSave());
     this.updateHighlights();
     this.ui.renderHUD(this.state, this.selection, this.canUndo());
@@ -5658,6 +5720,7 @@ class GameController {
     await this.delay(220);
     await this.ai.takeTurn(this.renderer, this.ui, this);
     this.blockInput = false;
+    this.showHealEffects(this.state.lastHealEvents);
     this.updateHighlights();
     this.ui.renderHUD(this.state, this.selection, this.canUndo());
     this.renderer.syncUnits(this.state);
