@@ -4225,55 +4225,167 @@ function escapeHtml(s){
 }
 
 /* =========================
-   AI Controller
+   AI Threat Assessment
+   ========================= */
+class ThreatMap {
+  constructor(state, forTeam) {
+    this.state = state;
+    this.forTeam = forTeam;
+    this.threatDamage = new Map();  // keyQR -> max expected damage at position
+    this.threatCount = new Map();   // keyQR -> number of enemies that can attack
+    this.attackers = new Map();     // keyQR -> Set of enemy unit IDs that can reach
+    this.build();
+  }
+
+  build() {
+    const state = this.state;
+    const enemies = state.enemyOf(this.forTeam);
+
+    for (const enemy of enemies) {
+      if (enemy.hp <= 0 || enemy.spent) continue;
+      const reach = state.computeReachable(enemy);
+      const ut = UnitTypes[enemy.type];
+
+      // For each tile this enemy can reach
+      for (const tile of reach.tiles) {
+        // Check what they can attack from there
+        for (const ally of state.unitsOf(this.forTeam)) {
+          if (ally.hp <= 0) continue;
+          // Can enemy attack ally from tile?
+          const dist = hexDistance(tile, ally);
+          if (dist >= ut.minR && dist <= ut.maxR) {
+            const dmg = state.computeDamage(enemy, ally, tile);
+            const key = keyQR(ally.q, ally.r);
+
+            // Track max damage to this position
+            const current = this.threatDamage.get(key) || 0;
+            this.threatDamage.set(key, Math.max(current, dmg));
+
+            // Track count
+            this.threatCount.set(key, (this.threatCount.get(key) || 0) + 1);
+
+            // Track which enemies
+            if (!this.attackers.has(key)) this.attackers.set(key, new Set());
+            this.attackers.get(key).add(enemy.id);
+          }
+        }
+      }
+    }
+  }
+
+  getThreat(q, r) {
+    return this.threatDamage.get(keyQR(q, r)) || 0;
+  }
+
+  getThreatCount(q, r) {
+    return this.threatCount.get(keyQR(q, r)) || 0;
+  }
+
+  getAttackers(q, r) {
+    return this.attackers.get(keyQR(q, r)) || new Set();
+  }
+
+  isUnitThreatened(unit) {
+    return this.getThreat(unit.q, unit.r) >= unit.hp * 0.5;
+  }
+}
+
+/* =========================
+   AI Turn Plan (Coordinated Actions)
+   ========================= */
+class AITurnPlan {
+  constructor() {
+    this.actions = [];              // [{unitId, to, attackTargetId, path, score, priority}]
+    this.assignments = new Map();   // targetId -> [unitIds attacking it]
+    this.claimedPositions = new Set(); // keyQR of claimed destination tiles
+    this.plannedUnits = new Set();  // unit IDs that have been assigned actions
+  }
+
+  addAction(unit, to, targetId, path, score, priority = 0) {
+    this.actions.push({
+      unitId: unit.id,
+      to: { q: to.q, r: to.r },
+      attackTargetId: targetId,
+      path: path,
+      score: score,
+      priority: priority
+    });
+    this.plannedUnits.add(unit.id);
+    this.claimedPositions.add(keyQR(to.q, to.r));
+
+    if (targetId !== null) {
+      if (!this.assignments.has(targetId)) {
+        this.assignments.set(targetId, []);
+      }
+      this.assignments.get(targetId).push(unit.id);
+    }
+  }
+
+  hasActionFor(unitId) {
+    return this.plannedUnits.has(unitId);
+  }
+
+  isPositionClaimed(q, r) {
+    return this.claimedPositions.has(keyQR(q, r));
+  }
+
+  getAttackersFor(targetId) {
+    return this.assignments.get(targetId) || [];
+  }
+
+  sortByPriority() {
+    this.actions.sort((a, b) => b.priority - a.priority);
+  }
+}
+
+/* =========================
+   AI Controller (Coordinated Tactical Planner)
    ========================= */
 class AIController {
-  constructor(state){
+  constructor(state) {
     this.state = state;
   }
 
-  async takeTurn(renderer, ui, controller){
-    const state=this.state;
+  async takeTurn(renderer, ui, controller) {
+    const state = this.state;
     if (state.gameOver) return;
     const params = state.mission.aiParams;
 
-    // Production step (simple): build at factories if possible
-    this.tryProduction(params);
+    // Phase 1: Smart production
+    this.planProduction(params);
 
-    // For each AI unit, choose best action
-    const aiUnits = state.unitsOf(TEAM.AI).filter(u=>!u.spent);
-    // act in value order (high to low) to keep artillery/tanks meaningful
-    aiUnits.sort((a,b)=>(UnitTypes[b.type].value-UnitTypes[a.type].value));
+    // Phase 2: Build threat map and plan coordinated turn
+    const threatMap = new ThreatMap(state, TEAM.AI);
+    const plan = this.planCoordinatedTurn(threatMap, params);
 
-    for (const u of aiUnits){
+    // Phase 3: Execute planned actions
+    plan.sortByPriority();
+
+    for (const action of plan.actions) {
       if (state.gameOver) {
-        // Update UI immediately when game ends mid-turn
         ui.renderHUD(state, controller.selection, controller.canUndo());
         break;
       }
-      if (u.spent || u.hp<=0) continue;
 
-      const best = this.findBestActionForUnit(u, params);
-      if (!best) { u.spent=true; continue; }
+      const unit = state.units.find(u => u.id === action.unitId);
+      if (!unit || unit.spent || unit.hp <= 0) continue;
 
-      // execute move animation + attack with slight delays
-      if (best.movePath && best.movePath.length){
-        await controller.execMove(u, best.to, best.movePath, true);
-      } else {
-        // keep
+      // Execute move
+      if (action.path && action.path.length) {
+        await controller.execMove(unit, action.to, action.path, true);
       }
 
-      if (best.attackTargetId){
-        const target = state.units.find(x=>x.id===best.attackTargetId && x.hp>0);
-        if (target){
-          controller.execAttack(u, target, true);
+      // Execute attack
+      if (action.attackTargetId) {
+        const target = state.units.find(x => x.id === action.attackTargetId && x.hp > 0);
+        if (target) {
+          controller.execAttack(unit, target, true);
           renderer.spawnExplosion(renderer.worldPosForTile(state, target.q, target.r), 0xffd166);
         }
       } else {
-        // capture if standing on capturable
-        state.applyCaptureIfAny(u);
+        state.applyCaptureIfAny(unit);
       }
-      u.spent = true;
+      unit.spent = true;
 
       saveAutosave(state.toSave());
       ui.renderHUD(state, controller.selection, controller.canUndo());
@@ -4289,52 +4401,432 @@ class AIController {
     renderer.syncUnits(state);
   }
 
-  tryProduction(params){
-    const state=this.state;
-    const team=TEAM.AI;
-    // list AI factories not occupied - iterate over grid Map
-    const factories=[];
+  // ========== Coordinated Turn Planning ==========
+
+  planCoordinatedTurn(threatMap, params) {
+    const plan = new AITurnPlan();
+
+    // Priority passes (order matters!)
+    this.planKillShots(plan, threatMap, params);      // 1. Finish wounded enemies
+    this.planCombinedAttacks(plan, threatMap, params); // 2. Focus fire coordination
+    this.planArtillerySupport(plan, threatMap, params); // 3. Position indirect fire
+    this.planCaptures(plan, params);                   // 4. Strategic objectives
+    this.planDefensiveRetreats(plan, threatMap, params); // 5. Move threatened units
+    this.planAdvance(plan, threatMap, params);         // 6. Push remaining units
+
+    return plan;
+  }
+
+  // Pass 1: Finish off wounded enemies (kill shots)
+  planKillShots(plan, threatMap, params) {
+    const state = this.state;
+    const enemies = state.enemyOf(TEAM.AI).filter(e => e.hp > 0 && e.hp < 10);
+
+    // Sort wounded enemies by value (kill high-value targets first)
+    enemies.sort((a, b) => UnitTypes[b.type].value - UnitTypes[a.type].value);
+
+    for (const target of enemies) {
+      const aiUnits = state.unitsOf(TEAM.AI).filter(u => !u.spent && u.hp > 0 && !plan.hasActionFor(u.id));
+
+      for (const unit of aiUnits) {
+        const reach = state.computeReachable(unit);
+        const ut = UnitTypes[unit.type];
+
+        for (const tile of reach.tiles) {
+          if (plan.isPositionClaimed(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+          if (state.unitAt(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+
+          const dist = hexDistance(tile, target);
+          if (dist < ut.minR || dist > ut.maxR) continue;
+
+          const dmg = state.computeDamage(unit, target, tile);
+          if (dmg >= target.hp) {
+            // This is a kill shot!
+            const path = state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
+            const score = UnitTypes[target.type].value * 15;
+            plan.addAction(unit, tile, target.id, path, score, 100);
+            break;
+          }
+        }
+
+        if (plan.hasActionFor(unit.id)) break;
+      }
+    }
+  }
+
+  // Pass 2: Coordinate focus fire on single targets
+  planCombinedAttacks(plan, threatMap, params) {
+    const state = this.state;
+    const enemies = state.enemyOf(TEAM.AI).filter(e => e.hp > 0);
+
+    // Score each enemy by how valuable they are to focus
+    const targetScores = enemies.map(enemy => {
+      const value = UnitTypes[enemy.type].value;
+      const threat = this.assessUnitThreat(enemy);
+      const aiHQ = this.getAIHQ();
+      const distToHQ = hexDistance(enemy, aiHQ);
+      const hqThreat = (enemy.type === "INF" && distToHQ <= 3) ? 20 : 0;
+
+      return { enemy, score: value * 2 + threat + hqThreat };
+    }).sort((a, b) => b.score - a.score);
+
+    for (const { enemy } of targetScores) {
+      if (enemy.hp <= 0) continue;
+
+      // Find all units that can attack this target
+      const attackers = [];
+      const aiUnits = state.unitsOf(TEAM.AI).filter(u => !u.spent && u.hp > 0 && !plan.hasActionFor(u.id));
+
+      for (const unit of aiUnits) {
+        const reach = state.computeReachable(unit);
+        const ut = UnitTypes[unit.type];
+
+        let bestTile = null;
+        let bestDmg = 0;
+        let bestPath = null;
+
+        for (const tile of reach.tiles) {
+          if (plan.isPositionClaimed(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+          if (state.unitAt(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+
+          const dist = hexDistance(tile, enemy);
+          if (dist < ut.minR || dist > ut.maxR) continue;
+
+          const dmg = state.computeDamage(unit, enemy, tile);
+          const counter = ut.direct ? state.computeCounterDamage(unit, enemy, tile) : 0;
+
+          // Skip if this would kill the attacker
+          if (counter >= unit.hp) continue;
+
+          if (dmg > bestDmg) {
+            bestDmg = dmg;
+            bestTile = tile;
+            bestPath = state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
+          }
+        }
+
+        if (bestTile) {
+          attackers.push({ unit, tile: bestTile, damage: bestDmg, path: bestPath });
+        }
+      }
+
+      if (attackers.length === 0) continue;
+
+      // Sort by damage (artillery first - no counter damage)
+      attackers.sort((a, b) => {
+        const aIndirect = !UnitTypes[a.unit.type].direct ? 1 : 0;
+        const bIndirect = !UnitTypes[b.unit.type].direct ? 1 : 0;
+        if (aIndirect !== bIndirect) return bIndirect - aIndirect;
+        return b.damage - a.damage;
+      });
+
+      // Calculate combined damage to check for kill
+      let totalDamage = 0;
+      const assignedAttackers = [];
+
+      for (const atk of attackers) {
+        assignedAttackers.push(atk);
+        totalDamage += atk.damage;
+
+        // Stop assigning once we can kill (avoid overkill)
+        if (totalDamage >= enemy.hp) break;
+      }
+
+      // Only commit if we can do significant damage (>40% HP) or get a kill
+      if (totalDamage >= enemy.hp || totalDamage >= 4) {
+        const killBonus = totalDamage >= enemy.hp ? 50 : 0;
+
+        for (let i = 0; i < assignedAttackers.length; i++) {
+          const atk = assignedAttackers[i];
+          const priority = 80 - i * 5 + killBonus;
+          plan.addAction(atk.unit, atk.tile, enemy.id, atk.path, atk.damage * 5 + killBonus, priority);
+        }
+      }
+    }
+  }
+
+  // Pass 3: Position artillery for maximum coverage
+  planArtillerySupport(plan, threatMap, params) {
+    const state = this.state;
+    const artillery = state.unitsOf(TEAM.AI).filter(u =>
+      !u.spent && u.hp > 0 && !plan.hasActionFor(u.id) && !UnitTypes[u.type].direct
+    );
+
+    for (const unit of artillery) {
+      const reach = state.computeReachable(unit);
+      const ut = UnitTypes[unit.type];
+
+      let bestTile = null;
+      let bestScore = -Infinity;
+      let bestPath = null;
+
+      for (const tile of reach.tiles) {
+        if (plan.isPositionClaimed(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+        if (state.unitAt(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+
+        // Count enemies in range from this position
+        let coverage = 0;
+        let highValueCoverage = 0;
+
+        for (const enemy of state.enemyOf(TEAM.AI)) {
+          if (enemy.hp <= 0) continue;
+          const dist = hexDistance(tile, enemy);
+          if (dist >= ut.minR && dist <= ut.maxR) {
+            coverage++;
+            if (UnitTypes[enemy.type].value >= 3) highValueCoverage++;
+          }
+        }
+
+        // Safety - artillery should avoid threatened positions
+        const threat = threatMap.getThreat(tile.q, tile.r);
+        const terrDef = TerrainTypes[state.tAt(tile.q, tile.r)]?.def ?? 0;
+
+        const score = coverage * 4 + highValueCoverage * 6 + terrDef * 2 - threat * 1.5;
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestTile = tile;
+          bestPath = state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
+        }
+      }
+
+      if (bestTile && bestScore > 0) {
+        plan.addAction(unit, bestTile, null, bestPath, bestScore, 60);
+      }
+    }
+  }
+
+  // Pass 4: Capture strategic objectives
+  planCaptures(plan, params) {
+    const state = this.state;
+    const infantry = state.unitsOf(TEAM.AI).filter(u =>
+      !u.spent && u.hp > 0 && !plan.hasActionFor(u.id) && UnitTypes[u.type].canCapture
+    );
+
+    for (const unit of infantry) {
+      const reach = state.computeReachable(unit);
+
+      let bestTile = null;
+      let bestScore = -Infinity;
+      let bestPath = null;
+
+      for (const tile of reach.tiles) {
+        if (plan.isPositionClaimed(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+        if (state.unitAt(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+
+        if (!state.tileIsCapturable(tile.q, tile.r)) continue;
+        const owner = state.tileOwner(tile.q, tile.r);
+        if (owner === TEAM.AI) continue;
+
+        const kind = state.tileKind(tile.q, tile.r);
+        let score = 10; // Base capture value
+
+        if (kind === "hq") score = 200; // Enemy HQ - highest priority!
+        else if (kind === "factory") score = 30;
+        else if (kind === "base") score = 15;
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestTile = tile;
+          bestPath = state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
+        }
+      }
+
+      if (bestTile) {
+        const priority = bestScore >= 100 ? 95 : 50;
+        plan.addAction(unit, bestTile, null, bestPath, bestScore, priority);
+      }
+    }
+  }
+
+  // Pass 5: Move threatened units to safety
+  planDefensiveRetreats(plan, threatMap, params) {
+    const state = this.state;
+    const units = state.unitsOf(TEAM.AI).filter(u =>
+      !u.spent && u.hp > 0 && !plan.hasActionFor(u.id)
+    );
+
+    for (const unit of units) {
+      const currentThreat = threatMap.getThreat(unit.q, unit.r);
+
+      // Only retreat if seriously threatened (>60% HP at risk)
+      if (currentThreat < unit.hp * 0.6) continue;
+
+      const reach = state.computeReachable(unit);
+
+      let bestTile = null;
+      let bestScore = -Infinity;
+      let bestPath = null;
+
+      for (const tile of reach.tiles) {
+        if (plan.isPositionClaimed(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+        if (state.unitAt(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+
+        const newThreat = threatMap.getThreat(tile.q, tile.r);
+        const terrDef = TerrainTypes[state.tAt(tile.q, tile.r)]?.def ?? 0;
+
+        // Score: threat reduction + terrain defense
+        const score = (currentThreat - newThreat) * 2 + terrDef * 3;
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestTile = tile;
+          bestPath = state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
+        }
+      }
+
+      // Only retreat if we actually improve our position
+      if (bestTile && bestScore > 3) {
+        plan.addAction(unit, bestTile, null, bestPath, bestScore, 40);
+      }
+    }
+  }
+
+  // Pass 6: Advance remaining units toward objectives
+  planAdvance(plan, threatMap, params) {
+    const state = this.state;
+    const units = state.unitsOf(TEAM.AI).filter(u =>
+      !u.spent && u.hp > 0 && !plan.hasActionFor(u.id)
+    );
+
+    const playerHQ = this.getPlayerHQ();
+    const aiHQ = this.getAIHQ();
+    const hqThreat = this.assessHQThreat();
+
+    for (const unit of units) {
+      const reach = state.computeReachable(unit);
+
+      let bestTile = null;
+      let bestScore = -Infinity;
+      let bestPath = null;
+
+      for (const tile of reach.tiles) {
+        if (plan.isPositionClaimed(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+        if (state.unitAt(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+
+        const terrDef = TerrainTypes[state.tAt(tile.q, tile.r)]?.def ?? 0;
+        const threat = threatMap.getThreat(tile.q, tile.r);
+        const distToPlayerHQ = hexDistance(tile, playerHQ);
+        const distToAIHQ = hexDistance(tile, aiHQ);
+
+        // Push toward player HQ
+        let score = (18 - distToPlayerHQ) * 0.8 * (params.aggression ?? 1.0);
+
+        // Terrain defense bonus
+        score += terrDef * 1.5;
+
+        // Avoid highly threatened tiles
+        score -= threat * 0.5;
+
+        // If HQ is threatened, pull back to defend
+        if (hqThreat.urgent) {
+          score += (8 - distToAIHQ) * 2.5;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestTile = tile;
+          bestPath = state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
+        }
+      }
+
+      if (bestTile) {
+        plan.addAction(unit, bestTile, null, bestPath, bestScore, 20);
+      }
+    }
+  }
+
+  // ========== Production Planning ==========
+
+  planProduction(params) {
+    const state = this.state;
+    const team = TEAM.AI;
+
+    // Find available factories
+    const factories = [];
     for (const [key, terrain] of state.grid.entries()) {
       const coords = parseKeyQR(key);
       if (!coords) continue;
       const { q, r } = coords;
-      if (state.tileKind(q, r)!=="factory") continue;
-      if (state.tileOwner(q, r)!==team) continue;
+      if (state.tileKind(q, r) !== "factory") continue;
+      if (state.tileOwner(q, r) !== team) continue;
       if (state.unitAt(q, r)) continue;
-      factories.push({q, r});
+      factories.push({ q, r });
     }
     if (!factories.length) return;
 
-    // If low infantry, build infantry for capture
-    const aiUnits = state.unitsOf(team);
-    const infCount = aiUnits.filter(u=>u.type==="INF").length;
-    const wantInf = infCount < Math.max(MIN_INFANTRY_COUNT, Math.floor(state.turn/2)+1);
+    // Analyze army composition
+    const army = state.unitsOf(team);
+    const enemy = state.enemyOf(team);
+    const hqThreat = this.assessHQThreat();
 
-    // Build up to N units per turn depending on funds
+    const composition = {
+      inf: army.filter(u => u.type === "INF").length,
+      tank: army.filter(u => u.type === "TANK").length,
+      heavy: army.filter(u => u.type === "HEAVY").length,
+      arty: army.filter(u => u.type === "ARTY").length,
+      aa: army.filter(u => u.type === "AA").length,
+      recon: army.filter(u => u.type === "RECON").length,
+    };
+
+    const enemyHeavy = enemy.filter(u => UnitTypes[u.type].armor === "heavy").length;
+
+    // Build priority queue
+    const priority = [];
+
+    // Emergency: HQ threatened
+    if (hqThreat.urgent) {
+      priority.push({ type: "TANK", weight: 15, reason: "HQ defense" });
+      priority.push({ type: "AA", weight: 12, reason: "HQ defense" });
+    }
+
+    // Need infantry for captures
+    const wantInf = composition.inf < Math.max(MIN_INFANTRY_COUNT, Math.floor(state.turn / 2) + 1);
+    if (wantInf) {
+      priority.push({ type: "INF", weight: 10, reason: "capture capability" });
+    }
+
+    // Counter enemy heavy armor
+    if (enemyHeavy > composition.aa + composition.heavy) {
+      priority.push({ type: "AA", weight: 8, reason: "counter heavy" });
+    }
+
+    // Artillery for indirect support
+    if (composition.arty < 2 && params.prodFocus > 0.5) {
+      priority.push({ type: "ARTY", weight: 7, reason: "indirect support" });
+    }
+
+    // General army building
+    if (state.funds[team] > 12000 && params.prodFocus > 0.8) {
+      priority.push({ type: "HEAVY", weight: 5, reason: "power" });
+    } else {
+      priority.push({ type: "TANK", weight: 5, reason: "versatile" });
+    }
+
+    // Fallbacks
+    priority.push({ type: "AA", weight: 3, reason: "fallback" });
+    priority.push({ type: "RECON", weight: 2, reason: "fallback" });
+    priority.push({ type: "INF", weight: 1, reason: "fallback" });
+
+    // Sort by weight
+    priority.sort((a, b) => b.weight - a.weight);
+
+    // Build units
     let builds = 0;
-    for (const f of factories){
-      if (builds>=2) break;
+    for (const f of factories) {
+      if (builds >= 2) break;
       if (state.funds[team] < 1000) break;
 
-      // choose unit by simple needs
       let choice = null;
-
-      if (wantInf && state.funds[team]>=UnitTypes.INF.cost) choice="INF";
-      else {
-        // prefer artillery if none; else tanks/heavy
-        const artyCount = aiUnits.filter(u=>u.type==="ARTY").length;
-        // Fixed bug: removed dead Math.random()*0 code
-        if (artyCount < 2 && state.funds[team]>=UnitTypes.ARTY.cost && params.prodFocus>0.55) choice="ARTY";
-        else if (state.turn>=3 && state.funds[team]>=UnitTypes.HEAVY.cost && params.prodFocus>0.8) choice="HEAVY";
-        else if (state.funds[team]>=UnitTypes.TANK.cost) choice="TANK";
-        else if (state.funds[team]>=UnitTypes.AA.cost) choice="AA";
-        else if (state.funds[team]>=UnitTypes.RECON.cost) choice="RECON";
-        else choice="INF";
+      for (const p of priority) {
+        if (state.funds[team] >= UnitTypes[p.type].cost) {
+          choice = p.type;
+          break;
+        }
       }
 
       if (!choice) continue;
       const cost = UnitTypes[choice].cost;
-      if (state.funds[team] < cost) continue;
       state.funds[team] -= cost;
       const nu = state.addUnit(choice, team, f.q, f.r, true);
       state.addLog(`AI produced ${UnitTypes[choice].name}#${nu.id} at (${f.q},${f.r}).`, "info");
@@ -4342,147 +4834,62 @@ class AIController {
     }
   }
 
-  findBestActionForUnit(unit, params){
-    const state=this.state;
-    const reach = state.computeReachable(unit);
-    const ut=UnitTypes[unit.type];
+  // ========== Helper Methods ==========
 
-    // Sample destinations by heuristic to control branching
-    const candidates = reach.tiles
-      .map(t=>({ ...t, score:this.destHeuristic(unit, t) }))
-      .sort((a,b)=>b.score-a.score)
-      .slice(0, params.sample || 24);
+  getPlayerHQ() {
+    const off = this.state.mission.player.hq;
+    return offsetToAxial(off.x, off.y);
+  }
 
-    // Always include staying
-    if (!candidates.some(c=>c.q===unit.q && c.r===unit.r)){
-      candidates.push({q:unit.q, r:unit.r, cost:0, score:0});
-    }
+  getAIHQ() {
+    const off = this.state.mission.ai.hq;
+    return offsetToAxial(off.x, off.y);
+  }
 
-    let best=null;
+  assessHQThreat() {
+    const state = this.state;
+    const aiHQ = this.getAIHQ();
 
-    for (const to of candidates){
-      // can't end on occupied unless it's current tile
-      if (!(to.q===unit.q && to.r===unit.r) && state.unitAt(to.q, to.r)) continue;
+    let minTurns = Infinity;
+    let threatUnit = null;
 
-      // attacks from this position
-      const enemies = state.enemyOf(TEAM.AI);
-      let attacked=false;
-      for (const e of enemies){
-        if (!state.canAttack(unit, e, to)) continue;
-        const out = state.computeDamage(unit,e,to);
-        const counter = ut.direct ? state.computeCounterDamage(unit,e,to) : 0;
-        const val = this.attackScore(unit,e,out,counter,params);
-        if (!best || val>best.score){
-          const path = state.reconstructPath(reach.prev, {q:unit.q, r:unit.r}, {q:to.q, r:to.r});
-          best = { score:val, to:{q:to.q, r:to.r}, movePath:path, attackTargetId:e.id };
-        }
-        attacked=true;
-      }
+    for (const u of state.unitsOf(TEAM.PLAYER)) {
+      if (u.type !== "INF" || u.hp <= 0) continue;
+      const dist = hexDistance(u, aiHQ);
+      const moveRange = UnitTypes.INF.move;
+      const turnsToReach = Math.ceil(dist / moveRange);
 
-      // Only consider positioning if no attacks were found from this tile
-      if (!attacked) {
-        const posScore = this.positionalScore(unit, to, params);
-        if (!best || posScore>best.score){
-          const path = state.reconstructPath(reach.prev, {q:unit.q, r:unit.r}, {q:to.q, r:to.r});
-          best = { score:posScore, to:{q:to.q, r:to.r}, movePath:path, attackTargetId:null };
-        }
+      if (turnsToReach < minTurns) {
+        minTurns = turnsToReach;
+        threatUnit = u;
       }
     }
 
-    // If best is a "move to occupied tile" due to staying logic, fix
-    if (best && best.to && state.unitAt(best.to.q, best.to.r) && !(best.to.q===unit.q && best.to.r===unit.r)){
-      return null;
-    }
-    return best;
+    return { minTurns, threatUnit, urgent: minTurns <= 2 };
   }
 
-  destHeuristic(unit, tile){
-    const state=this.state;
-    // Pressure player HQ / nearby bases; avoid water/mountain if slow.
-    // Convert HQ offset coords to axial
-    const pHQoff = state.mission.player.hq;
-    const pHQ = offsetToAxial(pHQoff.x, pHQoff.y);
-    const dHQ = hexDistance(tile, pHQ);
-    const terr = TerrainTypes[state.tAt(tile.q, tile.r)]?.def ?? 0;
+  assessUnitThreat(unit) {
+    // How threatening is this enemy unit?
+    const state = this.state;
+    const aiHQ = this.getAIHQ();
 
-    // if can capture, prioritize nearest neutral/enemy base/factory/hq
-    let capBonus=0;
-    if (UnitTypes[unit.type].canCapture){
-      let best=999;
-      for (const [key, terrain] of state.grid.entries()) {
-        if (!TerrainTypes[terrain]?.capturable) continue;
-        const [q, r] = key.split(",").map(Number);
-        const own=state.tileOwner(q, r);
-        if (own===TEAM.AI) continue;
-        const d = hexDistance(tile, {q, r});
-        if (d<best) best=d;
-      }
-      capBonus = (best<999) ? (14 - best) * 0.9 : 0;
+    let threat = UnitTypes[unit.type].value;
+
+    // Infantry near HQ are very threatening
+    if (unit.type === "INF") {
+      const dist = hexDistance(unit, aiHQ);
+      if (dist <= 2) threat += 15;
+      else if (dist <= 4) threat += 8;
     }
 
-    return (18 - dHQ) * 0.8 + terr * 0.5 + capBonus;
-  }
-
-  attackScore(attacker, target, out, counter, params){
-    const state=this.state;
-    const targetValue = UnitTypes[target.type].value;
-    const atkValue = UnitTypes[attacker.type].value;
-    const killBonus = (out>=target.hp) ? (targetValue*6.0) : 0;
-    const selfDiePenalty = (counter>=attacker.hp) ? (atkValue*5.5) : 0;
-
-    // stop imminent HQ capture - convert HQ offset coords to axial
-    let defendHQ=0;
-    const aHQoff = state.mission.ai.hq;
-    const aHQ = offsetToAxial(aHQoff.x, aHQoff.y);
-    // Prioritize killing player INF on AI's HQ (capturing it)
-    if (hexDistance(target, aHQ)===0 && target.type==="INF") defendHQ += 30;
-    // Also prioritize INF near AI HQ
-    if (target.type==="INF" && hexDistance(target, aHQ)<=1) defendHQ += 10;
-
-    const trade = out*targetValue*0.45 - counter*atkValue*0.35;
-    const aggression = params.aggression ?? 1.0;
-
-    return (trade + killBonus + defendHQ) * aggression - selfDiePenalty;
-  }
-
-  positionalScore(unit, to, params){
-    const state=this.state;
-    const terrDef = TerrainTypes[state.tAt(to.q, to.r)]?.def ?? 0;
-    // Convert HQ offset coords to axial
-    const pHQoff = state.mission.player.hq;
-    const pHQ = offsetToAxial(pHQoff.x, pHQoff.y);
-    const aHQoff = state.mission.ai.hq;
-    const aHQ = offsetToAxial(aHQoff.x, aHQoff.y);
-    const dToPlayerHQ = hexDistance(to, pHQ);
-
-    // defend own HQ if capture threat: find closest player INF to AI HQ
-    let defend=0;
-    let minInf=999;
-    for (const u of state.unitsOf(TEAM.PLAYER)){
-      if (u.type!=="INF") continue;
-      const d = hexDistance(u, aHQ);
-      if (d<minInf) minInf=d;
-    }
-    if (minInf<=3){
-      const dSelf = hexDistance(to, aHQ);
-      defend = (8 - dSelf) * 1.8;
+    // Units that can attack our HQ
+    const distToHQ = hexDistance(unit, aiHQ);
+    const ut = UnitTypes[unit.type];
+    if (distToHQ <= ut.maxR + ut.move) {
+      threat += 5;
     }
 
-    // capture incentive
-    let cap=0;
-    if (UnitTypes[unit.type].canCapture && state.tileIsCapturable(to.q, to.r)){
-      const own=state.tileOwner(to.q, to.r);
-      if (own!==TEAM.AI) cap += 9;
-      if (state.tileKind(to.q, to.r)==="hq") cap += 100;
-    }
-
-    // prefer better defense
-    const defense = terrDef * 1.1;
-
-    // push toward player HQ
-    const push = (18 - dToPlayerHQ) * 0.6 * (params.aggression ?? 1.0);
-
-    return defend + cap + defense + push;
+    return threat;
   }
 }
 
