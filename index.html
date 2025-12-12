@@ -1321,6 +1321,7 @@ class GameState {
     const a=attacker, t=target;
     if (!a || !t) return false;
     if (a.team===t.team) return false;
+    if (a.hp <= 0 || t.hp <= 0) return false;
     const ut=UnitTypes[a.type];
     const pos=attackerPos || {q:a.q, r:a.r};
     const d = hexDistance(pos, {q:t.q, r:t.r});
@@ -4290,12 +4291,12 @@ class ThreatMap {
             const current = this.threatDamage.get(key) || 0;
             this.threatDamage.set(key, Math.max(current, dmg));
 
-            // Track count
-            this.threatCount.set(key, (this.threatCount.get(key) || 0) + 1);
-
-            // Track which enemies
+            // Track which enemies and count (only increment count for unique enemies)
             if (!this.attackers.has(key)) this.attackers.set(key, new Set());
-            this.attackers.get(key).add(enemy.id);
+            if (!this.attackers.get(key).has(enemy.id)) {
+              this.attackers.get(key).add(enemy.id);
+              this.threatCount.set(key, (this.threatCount.get(key) || 0) + 1);
+            }
           }
         }
       }
@@ -4434,10 +4435,11 @@ class AIController {
 
   planCoordinatedTurn(threatMap, params) {
     const plan = new AITurnPlan();
+    const killShotTargets = new Set();  // Track enemies targeted for kill shots
 
     // Priority passes (order matters!)
-    this.planKillShots(plan, threatMap, params);      // 1. Finish wounded enemies
-    this.planCombinedAttacks(plan, threatMap, params); // 2. Focus fire coordination
+    this.planKillShots(plan, threatMap, params, killShotTargets);      // 1. Finish wounded enemies
+    this.planCombinedAttacks(plan, threatMap, params, killShotTargets); // 2. Focus fire coordination
     this.planArtillerySupport(plan, threatMap, params); // 3. Position indirect fire
     this.planCaptures(plan, params);                   // 4. Strategic objectives
     this.planDefensiveRetreats(plan, threatMap, params); // 5. Move threatened units
@@ -4447,7 +4449,7 @@ class AIController {
   }
 
   // Pass 1: Finish off wounded enemies (kill shots)
-  planKillShots(plan, threatMap, params) {
+  planKillShots(plan, threatMap, params, killShotTargets) {
     const state = this.state;
     const enemies = state.enemyOf(TEAM.AI).filter(e => e.hp > 0 && e.hp < 10);
 
@@ -4474,6 +4476,7 @@ class AIController {
             const path = state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
             const score = UnitTypes[target.type].value * 15;
             plan.addAction(unit, tile, target.id, path, score, 100);
+            killShotTargets.add(target.id);  // Mark this target for death
             break;
           }
         }
@@ -4484,7 +4487,7 @@ class AIController {
   }
 
   // Pass 2: Coordinate focus fire on single targets
-  planCombinedAttacks(plan, threatMap, params) {
+  planCombinedAttacks(plan, threatMap, params, killShotTargets) {
     const state = this.state;
     const enemies = state.enemyOf(TEAM.AI).filter(e => e.hp > 0);
 
@@ -4501,6 +4504,8 @@ class AIController {
 
     for (const { enemy } of targetScores) {
       if (enemy.hp <= 0) continue;
+      // Skip enemies already targeted for death by kill shots
+      if (killShotTargets.has(enemy.id)) continue;
 
       // Find all units that can attack this target
       const attackers = [];
@@ -5049,6 +5054,7 @@ class GameController {
         u.spent = true;
         u.attacked = false;
         u.movedFrom = null;
+        this.clearUndoSnapshot();  // Wait is a commitment action, clear undo
         this.pendingMove = null;
         this.mode="idle";
         this.state.checkGameOver();
@@ -5303,7 +5309,7 @@ class GameController {
           let counter = 0;
           if (UnitTypes[a.type].direct) {
             const woundedHP = clamp(t.hp - out, 0, 10);
-            if (woundedHP > 0) {
+            if (woundedHP > 0 && t.hp > 0) {
               // Counter damage scales with defender's wounded HP
               // Base counter uses current HP, so scale by (woundedHP / currentHP)
               const baseCounter = this.state.computeCounterDamage(a, t);
@@ -5369,9 +5375,9 @@ class GameController {
     if (this.selection?.kind==="unit" && this.selection.unit.team===TEAM.PLAYER && this.state.side===TEAM.PLAYER){
       const u=this.selection.unit;
       if (!u.spent){
-        // If tile is reachable
+        // If tile is reachable (dist map only contains tiles within remaining MP)
         const key = keyQR(q, r);
-        if (this.reach && this.reach.dist.has(key) && this.reach.dist.get(key) <= UnitTypes[u.type].move){
+        if (this.reach && this.reach.dist.has(key)){
           // only if empty
           if (!this.state.unitAt(q, r) || (q===u.q && r===u.r)){
             // stage movement (undoable) and animate
