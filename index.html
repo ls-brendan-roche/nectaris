@@ -1229,7 +1229,7 @@ class GameState {
         const tileOwner = this.tileOwner(u.q, u.r);
         if (tileOwner === u.team && u.hp < 10) {
           const healAmt = Math.min(HEALING_CONFIG.amount, 10 - u.hp);
-          u.hp = Math.round(u.hp + healAmt);  // Ensure integer HP
+          u.hp = Math.min(10, Math.round(u.hp + healAmt));  // Ensure integer HP, capped at max
           healEvents.push({ unitId: u.id, q: u.q, r: u.r, amount: healAmt });
           this.addLog(`${UnitTypes[u.type].name}#${u.id} heals +${healAmt} HP on ${info.name}.`, "info");
         }
@@ -4752,7 +4752,7 @@ class AIController {
       const currentThreat = threatMap.getThreat(unit.q, unit.r);
 
       // Only retreat if seriously threatened (>60% HP at risk)
-      if (currentThreat < unit.hp * 0.6) continue;
+      if (currentThreat <= unit.hp * 0.6) continue;
 
       const reach = state.computeReachable(unit);
 
@@ -5395,11 +5395,11 @@ class GameController {
           let counter = 0;
           if (UnitTypes[a.type].direct) {
             const woundedHP = clamp(t.hp - out, 0, 10);
-            if (woundedHP > 0 && t.hp > 0) {
-              // Counter damage scales with defender's wounded HP
-              // Base counter uses current HP, so scale by (woundedHP / currentHP)
-              const baseCounter = this.state.computeCounterDamage(a, t);
-              counter = Math.floor(baseCounter * (woundedHP / t.hp));
+            if (woundedHP > 0) {
+              // Counter damage is calculated with defender's wounded HP
+              // Create temporary view with wounded HP for accurate preview
+              const woundedTarget = { ...t, hp: woundedHP };
+              counter = this.state.computeCounterDamage(a, woundedTarget);
             }
           }
           this.ui.setDamagePreview(out, counter);
@@ -5567,8 +5567,14 @@ class GameController {
     // Save snapshot before player move for undo - always save so undo reverts only the last action
     // IMPORTANT: Must deep clone to avoid shared references with live state
     if (!isAI) {
-      this.undoSnapshot = JSON.parse(JSON.stringify(this.state.toSave()));
-      this.undoUnitId = unit.id;
+      try {
+        this.undoSnapshot = JSON.parse(JSON.stringify(this.state.toSave()));
+        this.undoUnitId = unit.id;
+      } catch (e) {
+        console.warn("Failed to save undo snapshot:", e);
+        this.undoSnapshot = null;
+        this.undoUnitId = null;
+      }
     }
     // mark movedFrom once per action to allow undo
     if (!unit.movedFrom){
