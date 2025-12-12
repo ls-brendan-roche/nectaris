@@ -5136,9 +5136,16 @@ class GameController {
         const moveTiles = this.reach.tiles.filter(t=>!(t.q===u.q && t.r===u.r));
         this.renderer.highlightTiles(this.state, moveTiles, "move");
 
-        // attack range from current position
+        // attack range from current position (filter out impassable terrain with no enemy)
         const ut=UnitTypes[u.type];
-        this.attackTiles = this.state.tilesInRange({q:u.q, r:u.r}, ut.minR, ut.maxR);
+        this.attackTiles = this.state.tilesInRange({q:u.q, r:u.r}, ut.minR, ut.maxR)
+          .filter(t => {
+            const terrain = this.state.tAt(t.q, t.r);
+            const terrainInfo = TerrainTypes[terrain];
+            const hasEnemy = this.state.unitAt(t.q, t.r)?.team !== u.team && this.state.unitAt(t.q, t.r) !== null;
+            // Show tile if: terrain is passable OR there's an enemy unit on it
+            return !terrainInfo?.impassable || hasEnemy;
+          });
         this.renderer.highlightTiles(this.state, this.attackTiles, "attack");
       }
       // hide produce button
