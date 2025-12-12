@@ -1142,26 +1142,30 @@ class GameState {
       }
     }
 
-    // Units (convert offset to axial) with validation
+    // Units (convert offset to axial) with validation - skip invalid placements
     for (const u of mission.player.units) {
       const ax = offsetToAxial(u.x, u.y);
       if (!this.inBounds(ax.q, ax.r)) {
-        console.warn(`Player unit ${u.type} placed out of bounds at offset (${u.x},${u.y})`);
+        console.error(`Skipping player unit ${u.type}: out of bounds at offset (${u.x},${u.y})`);
+        continue;
       }
       const terrain = this.tAt(ax.q, ax.r);
       if (terrain === 'W') {
-        console.warn(`Player unit ${u.type} placed on water at offset (${u.x},${u.y})`);
+        console.error(`Skipping player unit ${u.type}: placed on water at offset (${u.x},${u.y})`);
+        continue;
       }
       this.addUnit(u.type, TEAM.PLAYER, ax.q, ax.r);
     }
     for (const u of mission.ai.units) {
       const ax = offsetToAxial(u.x, u.y);
       if (!this.inBounds(ax.q, ax.r)) {
-        console.warn(`AI unit ${u.type} placed out of bounds at offset (${u.x},${u.y})`);
+        console.error(`Skipping AI unit ${u.type}: out of bounds at offset (${u.x},${u.y})`);
+        continue;
       }
       const terrain = this.tAt(ax.q, ax.r);
       if (terrain === 'W') {
-        console.warn(`AI unit ${u.type} placed on water at offset (${u.x},${u.y})`);
+        console.error(`Skipping AI unit ${u.type}: placed on water at offset (${u.x},${u.y})`);
+        continue;
       }
       this.addUnit(u.type, TEAM.AI, ax.q, ax.r);
     }
@@ -1342,13 +1346,15 @@ class GameState {
     if (!this.canAttack(attacker,target,pos)) return {ok:false};
 
     const out = this.computeDamage(attacker, target, pos);
-    const counter = UnitTypes[attacker.type].direct ? this.computeCounterDamage(attacker, target, pos) : 0;
 
     target.hp = clamp(target.hp - out, 0, 10);
     let killed = target.hp===0;
 
-    // Counter if target survived
-    if (!killed && counter>0){
+    // Counter if target survived - calculate AFTER damage so defender counters with wounded HP
+    const counter = (!killed && UnitTypes[attacker.type].direct)
+      ? this.computeCounterDamage(attacker, target, pos)
+      : 0;
+    if (counter > 0) {
       attacker.hp = clamp(attacker.hp - counter, 0, 10);
     }
     const aName = `${TEAM_NAME[attacker.team]} ${UnitTypes[attacker.type].name}#${attacker.id}`;
@@ -4373,11 +4379,13 @@ class AIController {
         attacked=true;
       }
 
-      // If no good attacks, consider capture/positioning
-      const posScore = this.positionalScore(unit, to, params);
-      if (!best || posScore>best.score){
-        const path = state.reconstructPath(reach.prev, {q:unit.q, r:unit.r}, {q:to.q, r:to.r});
-        best = { score:posScore, to:{q:to.q, r:to.r}, movePath:path, attackTargetId:null };
+      // Only consider positioning if no attacks were found from this tile
+      if (!attacked) {
+        const posScore = this.positionalScore(unit, to, params);
+        if (!best || posScore>best.score){
+          const path = state.reconstructPath(reach.prev, {q:unit.q, r:unit.r}, {q:to.q, r:to.r});
+          best = { score:posScore, to:{q:to.q, r:to.r}, movePath:path, attackTargetId:null };
+        }
       }
     }
 
@@ -4424,12 +4432,11 @@ class AIController {
 
     // stop imminent HQ capture - convert HQ offset coords to axial
     let defendHQ=0;
-    const pHQoff = state.mission.player.hq;
-    const pHQ = offsetToAxial(pHQoff.x, pHQoff.y);
-    if (hexDistance(target, pHQ)===0 && target.type==="INF") defendHQ += 30; // if someone is on HQ, smash them
-    // also stop active capture on AI HQ by player INF
     const aHQoff = state.mission.ai.hq;
     const aHQ = offsetToAxial(aHQoff.x, aHQoff.y);
+    // Prioritize killing player INF on AI's HQ (capturing it)
+    if (hexDistance(target, aHQ)===0 && target.type==="INF") defendHQ += 30;
+    // Also prioritize INF near AI HQ
     if (target.type==="INF" && hexDistance(target, aHQ)<=1) defendHQ += 10;
 
     const trade = out*targetValue*0.45 - counter*atkValue*0.35;
@@ -5018,8 +5025,8 @@ class GameController {
       this.ui.renderHUD(this.state, this.selection, this.canUndo());
       return;
     }
-    // Save snapshot before player move for proper undo (only if not already saved for this unit)
-    if (!isAI && (!this.undoSnapshot || this.undoUnitId !== unit.id)){
+    // Save snapshot before player move for undo - always save so undo reverts only the last action
+    if (!isAI) {
       this.undoSnapshot = this.state.toSave();
       this.undoUnitId = unit.id;
     }
