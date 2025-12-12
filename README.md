@@ -53,6 +53,7 @@ python -m http.server 8000
 | **E** | End turn |
 | **U** | Undo last move |
 | **Esc** | Cancel current action |
+| **WASD** | Pan camera |
 
 ### Unit Types
 
@@ -95,7 +96,7 @@ Missions unlock sequentially. Progress saves automatically.
 
 ## Architecture
 
-The entire game is contained in a single `index.html` file (~3300 lines):
+The entire game is contained in a single `index.html` file (~5900 lines):
 
 ```
 index.html
@@ -106,9 +107,12 @@ index.html
     ├── 5 Mission Definitions
     ├── Hex Grid Math
     ├── GameState (game logic)
+    ├── ProceduralTextureFactory (textures)
     ├── Renderer3D (Three.js graphics)
+    ├── ThreatMap (AI evaluation)
+    ├── AITurnPlan (AI planning)
     ├── AIController (enemy AI)
-    ├── UIOverlay (HUD & menus)
+    ├── UI (HUD & menus)
     └── GameController (main loop)
 ```
 
@@ -128,9 +132,12 @@ Edit `index.html` and refresh your browser. That's the entire workflow.
 | Class | Purpose |
 |-------|---------|
 | `GameState` | Board state, units, turn logic, victory conditions |
+| `ProceduralTextureFactory` | Procedural texture/material generation |
 | `Renderer3D` | Three.js scene, hex rendering, animations, VFX |
+| `ThreatMap` | AI threat evaluation per hex |
+| `AITurnPlan` | AI action planning and prioritization |
 | `AIController` | Tactical evaluation, pathfinding, production |
-| `UIOverlay` | HUD panels, modals, mission select |
+| `UI` | HUD panels, modals, mission select |
 | `GameController` | Main loop, input handling, game flow |
 
 ### LocalStorage Keys
@@ -144,7 +151,7 @@ steel_front_autosave_v1  // Current game state
 
 All combat is deterministic:
 
-1. Attacker deals damage based on ATK stat and target's DEF + terrain bonus
+1. Damage = `floor(BaseDamage × (AttackerHP/10) × (1 - 0.07×TerrainDef))`
 2. If defender survives and in range, they counterattack
 3. Artillery (ARTY) fires indirectly - no counterattack received
 4. Damage preview shown before confirming any attack
