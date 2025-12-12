@@ -1,0 +1,3304 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Steel Front: 3D Turn-Based Tactics (Nectaris-inspired)</title>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+    }
+  }
+  </script>
+  <style>
+    :root{
+      --bg:#0b0f14;
+      --panel:#111823cc;
+      --panel2:#0f1621f0;
+      --text:#e7eefc;
+      --muted:#9fb2d1;
+      --good:#4ad17a;
+      --bad:#ff5a6a;
+      --warn:#ffd166;
+      --line:#233247;
+      --btn:#182436;
+      --btnH:#22324a;
+      --accent:#7db7ff;
+    }
+    html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:14px/1.35 system-ui,-apple-system,Segoe UI,Roboto,Arial;}
+    #app{position:fixed;inset:0;overflow:hidden;}
+    #three{position:absolute;inset:0;}
+    canvas{display:block;}
+
+    /* HUD */
+    #hud{
+      position:absolute; inset:0;
+      pointer-events:none;
+    }
+    .topbar{
+      position:absolute; left:12px; right:12px; top:10px;
+      display:flex; gap:10px; align-items:center; justify-content:space-between;
+      pointer-events:none;
+    }
+    .pill{
+      pointer-events:auto;
+      background:var(--panel);
+      border:1px solid var(--line);
+      border-radius:999px;
+      padding:6px 10px;
+      display:flex; gap:10px; align-items:center;
+      backdrop-filter: blur(6px);
+      box-shadow:0 8px 30px rgba(0,0,0,.35);
+      user-select:none;
+      white-space:nowrap;
+    }
+    .pill .k{color:var(--muted);font-size:12px}
+    .pill .v{font-weight:700}
+    .row{display:flex;gap:8px;align-items:center}
+    .btn{
+      pointer-events:auto;
+      background:linear-gradient(180deg,var(--btn),#121a27);
+      border:1px solid var(--line);
+      border-radius:10px;
+      padding:8px 10px;
+      color:var(--text);
+      cursor:pointer;
+      user-select:none;
+      box-shadow:0 10px 24px rgba(0,0,0,.28);
+    }
+    .btn:hover{background:linear-gradient(180deg,var(--btnH),#162236)}
+    .btn:active{transform:translateY(1px)}
+    .btn.small{padding:6px 8px;border-radius:9px;font-size:12px}
+    .btn.danger{border-color:#3b1a22;background:linear-gradient(180deg,#2a0f17,#1a0a10)}
+    .btn.danger:hover{background:linear-gradient(180deg,#371522,#1f0b12)}
+    .btn.good{border-color:#173427;background:linear-gradient(180deg,#0e2a1b,#0b2014)}
+    .btn.good:hover{background:linear-gradient(180deg,#113321,#0c2417)}
+    .btn.ghost{background:transparent}
+    .btn[disabled]{opacity:.45;cursor:not-allowed}
+    .btn[disabled]:active{transform:none}
+
+    #leftPanel{
+      position:absolute; left:12px; top:64px; bottom:12px;
+      width:300px;
+      pointer-events:none;
+      display:flex; flex-direction:column; gap:10px;
+    }
+    .panel{
+      pointer-events:auto;
+      background:var(--panel2);
+      border:1px solid var(--line);
+      border-radius:16px;
+      padding:10px 10px;
+      box-shadow:0 14px 40px rgba(0,0,0,.34);
+      backdrop-filter: blur(6px);
+    }
+    .panel h3{margin:0 0 6px 0;font-size:13px;letter-spacing:.2px;color:#cfe0ff}
+    .muted{color:var(--muted)}
+    .statGrid{
+      display:grid; grid-template-columns:1fr 1fr; gap:6px 10px; margin-top:6px;
+      font-size:12px;
+    }
+    .stat{display:flex;justify-content:space-between;gap:10px;border-bottom:1px dashed rgba(255,255,255,.08);padding-bottom:4px}
+    .tag{
+      font-size:11px; padding:2px 6px; border-radius:999px;
+      border:1px solid rgba(255,255,255,.12);
+      color:#dbe7ff;
+      background:rgba(255,255,255,.04);
+    }
+    .tag.good{border-color:rgba(74,209,122,.35);color:#bdf3d0;background:rgba(74,209,122,.08)}
+    .tag.bad{border-color:rgba(255,90,106,.35);color:#ffd0d6;background:rgba(255,90,106,.08)}
+    .tag.warn{border-color:rgba(255,209,102,.35);color:#ffe9b8;background:rgba(255,209,102,.08)}
+    .log{
+      max-height:220px; overflow:auto; font-size:12px; line-height:1.35;
+      border-top:1px solid rgba(255,255,255,.08); padding-top:8px; margin-top:8px;
+    }
+    .logItem{margin:0 0 6px 0}
+    .logItem .t{color:var(--muted)}
+    .logItem .b{color:#eaf2ff}
+    .divider{height:1px;background:rgba(255,255,255,.08);margin:8px 0}
+
+    #tooltip{
+      position:absolute; pointer-events:none;
+      padding:8px 10px;
+      background:rgba(12,18,28,.92);
+      border:1px solid rgba(255,255,255,.12);
+      border-radius:12px;
+      box-shadow:0 14px 35px rgba(0,0,0,.35);
+      transform:translate(10px,10px);
+      min-width:190px;
+      display:none;
+      font-size:12px;
+    }
+    #tooltip .title{font-weight:800;margin-bottom:4px}
+    #tooltip .line{color:var(--muted)}
+    #tooltip .mini{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+
+    /* Modal */
+    #modalBackdrop{
+      position:absolute; inset:0;
+      background:rgba(0,0,0,.55);
+      display:none;
+      align-items:center;
+      justify-content:center;
+      pointer-events:auto;
+      padding:16px;
+    }
+    #modal{
+      width:min(920px, 96vw);
+      max-height:min(86vh, 860px);
+      overflow:auto;
+      background:rgba(12,18,28,.95);
+      border:1px solid rgba(255,255,255,.14);
+      border-radius:18px;
+      box-shadow:0 30px 80px rgba(0,0,0,.55);
+      padding:14px 14px 12px;
+    }
+    #modal header{display:flex;justify-content:space-between;align-items:center;gap:10px}
+    #modal header h2{margin:0;font-size:16px}
+    #modal .content{color:#dbe7ff;font-size:13px;line-height:1.45;margin-top:10px}
+    #modal .content h3{margin:14px 0 6px;font-size:13px;color:#cfe0ff}
+    #modal .content ul{margin:6px 0 0 18px}
+    #modal .content code{background:rgba(255,255,255,.06);padding:2px 6px;border-radius:8px;border:1px solid rgba(255,255,255,.1)}
+    #modal .content .warnBox{
+      margin-top:10px;padding:10px;border-radius:14px;
+      border:1px solid rgba(255,209,102,.25); background:rgba(255,209,102,.08); color:#ffe9b8;
+    }
+
+    /* Mission select */
+    #front{
+      position:absolute; inset:0;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      pointer-events:auto;
+      background:
+        radial-gradient(1200px 600px at 30% 20%, rgba(125,183,255,.12), transparent 60%),
+        radial-gradient(900px 500px at 70% 80%, rgba(74,209,122,.10), transparent 60%),
+        linear-gradient(180deg, rgba(8,12,18,.88), rgba(5,7,10,.94));
+      z-index:5;
+    }
+    #frontCard{
+      width:min(980px, 96vw);
+      background:rgba(12,18,28,.78);
+      border:1px solid rgba(255,255,255,.14);
+      border-radius:22px;
+      box-shadow:0 40px 120px rgba(0,0,0,.6);
+      padding:16px;
+      backdrop-filter: blur(8px);
+    }
+    #frontCard h1{margin:0;font-size:18px;letter-spacing:.2px}
+    #frontCard .sub{margin-top:6px;color:var(--muted);font-size:13px}
+    #missions{
+      margin-top:14px;
+      display:grid;
+      grid-template-columns:repeat(2, minmax(0,1fr));
+      gap:12px;
+    }
+    .mCard{
+      background:rgba(15,22,33,.9);
+      border:1px solid rgba(255,255,255,.12);
+      border-radius:18px;
+      padding:12px;
+      display:flex;
+      flex-direction:column;
+      gap:10px;
+    }
+    .mTop{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+    .mName{font-weight:900}
+    .mMeta{color:var(--muted);font-size:12px}
+    .mTags{display:flex;gap:6px;flex-wrap:wrap}
+    .mBtns{display:flex;gap:8px;flex-wrap:wrap}
+    .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    .kv{display:flex;justify-content:space-between;color:#dbe7ff;font-size:12px;border-bottom:1px dashed rgba(255,255,255,.08);padding-bottom:4px}
+    .kv .k{color:var(--muted)}
+    @media (max-width:860px){
+      #missions{grid-template-columns:1fr}
+      #leftPanel{width:290px}
+    }
+  </style>
+</head>
+
+<body>
+<div id="app">
+  <div id="three"></div>
+
+  <div id="front">
+    <div id="frontCard">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap;">
+        <div>
+          <h1>Steel Front — 3D Turn-Based Tactics (1995 Nectaris / Military Madness–style inspiration)</h1>
+          <div class="sub">
+            Original assets, original maps, classic-feel rules. Campaign is 5 missions (Mission 5 is the finale). Progress is saved locally.
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button class="btn small" id="btnRulesFront">Rules / Help</button>
+          <button class="btn small danger" id="btnResetProgress">Reset Progress</button>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="grid2">
+        <div class="panel" style="margin:0;">
+          <h3>Quick controls</h3>
+          <div class="muted" style="font-size:12px">
+            <div>• Click a unit to select • Click a tile to move • Click an enemy to attack</div>
+            <div>• <span class="tag">E</span> End turn • <span class="tag">U</span> Undo move • <span class="tag">Esc</span> Cancel</div>
+            <div>• Mouse: orbit / zoom / pan (right drag) • <span class="tag">WASD</span> pan camera</div>
+          </div>
+        </div>
+        <div class="panel" style="margin:0;">
+          <h3>Campaign status</h3>
+          <div class="muted" id="progressText" style="font-size:12px">Loading…</div>
+        </div>
+      </div>
+
+      <div id="missions"></div>
+
+      <div class="divider"></div>
+      <div class="muted" style="font-size:12px">
+        Tip: This is designed to run by opening this HTML file locally. No server required.
+      </div>
+    </div>
+  </div>
+
+  <div id="hud">
+    <div class="topbar">
+      <div class="pill" id="turnPill">
+        <div class="row"><span class="k">Turn</span> <span class="v" id="turnNum">1</span></div>
+        <div class="row"><span class="k">Side</span> <span class="v" id="turnSide">Player</span></div>
+        <div class="row"><span class="k">Funds</span> <span class="v" id="fundsText">—</span></div>
+      </div>
+
+      <div class="pill" style="gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+        <button class="btn small" id="btnMissionSelect">Mission Select</button>
+        <button class="btn small" id="btnRestart">Restart Mission</button>
+        <button class="btn small" id="btnRules">Rules</button>
+        <button class="btn small" id="btnUndo">Undo</button>
+        <button class="btn small good" id="btnEndTurn">End Turn (E)</button>
+      </div>
+    </div>
+
+    <div id="leftPanel">
+      <div class="panel" id="selectedPanel">
+        <h3>Selected</h3>
+        <div id="selNone" class="muted">Nothing selected. Click a unit or a tile.</div>
+        <div id="selContent" style="display:none;">
+          <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;">
+            <div>
+              <div id="selName" style="font-weight:900;font-size:14px;"></div>
+              <div class="muted" id="selSub" style="font-size:12px;margin-top:2px"></div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+              <span class="tag" id="selTeamTag">—</span>
+              <span class="tag" id="selReadyTag">—</span>
+            </div>
+          </div>
+
+          <div class="statGrid" id="selStats"></div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;">
+            <button class="btn small" id="btnCenter">Center</button>
+            <button class="btn small" id="btnWait">Wait</button>
+            <button class="btn small" id="btnProduce" style="display:none;">Produce</button>
+          </div>
+
+          <div class="divider"></div>
+          <div id="contextLine" class="muted" style="font-size:12px"></div>
+          <div id="damagePreview" style="margin-top:8px;display:none;">
+            <div class="muted" style="font-size:12px;margin-bottom:4px;">Damage preview</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <span class="tag good" id="dmgOut">—</span>
+              <span class="tag bad" id="dmgIn">—</span>
+            </div>
+          </div>
+
+          <div id="produceMenu" style="display:none;margin-top:10px;border-top:1px solid rgba(255,255,255,.08);padding-top:10px;">
+            <div class="muted" style="font-size:12px;margin-bottom:6px;">Produce at factory (spawns on this tile; new unit is <b>spent</b> this turn)</div>
+            <div id="produceButtons" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>Turn log</h3>
+        <div class="log" id="log"></div>
+      </div>
+
+      <div class="panel">
+        <h3>Objective</h3>
+        <div class="muted" id="objectiveText" style="font-size:12px"></div>
+      </div>
+    </div>
+
+    <div id="tooltip"></div>
+
+    <div id="modalBackdrop">
+      <div id="modal">
+        <header>
+          <h2 id="modalTitle">Rules</h2>
+          <button class="btn small" id="btnCloseModal">Close</button>
+        </header>
+        <div class="content" id="modalContent"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!--
+================================================================================
+RULES SPEC (LOCKED BEFORE IMPLEMENTATION) — Steel Front v1.0
+Inspired by Nectaris / Military Madness (1995 era). No copyrighted content used.
+
+Grid + Terrain
+- Hex grid with axial (q,r) coordinates, 6-directional movement.
+- Terrain types:
+  Plains (P): move 1, def +0
+  Forest (F): move 2 (foot 1), def +1
+  Mountain (M): move 3 (foot 2), def +2
+  Road (R): move 1, def +0
+  Water (W): impassable except Air; Sea units not included (assumed omitted).
+  Base (B): like plains, def +1, provides income; capturable.
+  Factory (X): like plains, def +1, provides income, allows production; capturable.
+  HQ (H): like base, def +2, provides income; capturable (capture = instant victory).
+
+Units (HP, Move, Range, Role)
+- HP: 1–10. Attack scales with current HP (linear).
+- Each unit can act once per turn: move (optional) + attack (optional) OR wait.
+- Roster:
+  INF (Infantry): HP10, Move 3 (foot), Range 1 (direct), can capture.
+  MECH (Assumed): not included (kept lean) — replaced by INF + RECON.
+  RECON: HP10, Move 6 (wheel), Range 1 (direct), fast scout.
+  TANK: HP10, Move 5 (tread), Range 1 (direct), mainline.
+  HEAVY: HP10, Move 4 (tread), Range 1 (direct), strong direct.
+  ARTY: HP10, Move 4 (tread), Range 2–3 (indirect), cannot counterattack (assumed classic).
+  AA:   HP10, Move 4 (tread), Range 1 (direct), anti-air (air units omitted in v1 to keep campaign tight) — still useful vs armor.
+  (Assumed omission) Air/naval units excluded to ensure compact, fully playable single-file campaign.
+
+Movement rules
+- Each terrain has movement cost per movement type:
+  Foot: plains1 forest1 mountain2 road1 water∞ base1 factory1 hq1
+  Wheel: plains1 forest3 mountain∞ road1 water∞ base1 factory1 hq1
+  Tread: plains1 forest2 mountain3 road1 water∞ base1 factory1 hq1
+- Units cannot move through other units; cannot end on occupied tiles.
+
+Combat rules (deterministic; damage preview = exact)
+- Attacks can target enemy units within range (hex distance).
+- No line-of-sight blocking (assumed; matches classic simplicity).
+- Damage = floor( (Base * (AttackerHP/10)) * (1 - 0.07*TargetTerrainDef) )
+- Base is pulled from a unit-vs-armor table (see JS UnitTypes.baseDamageVs).
+- Target HP reduced by damage (min 0). No RNG in v1.
+- Counterattacks:
+  - If defender can attack attacker’s tile with its range AND defender is a direct-fire unit (minRange==1), it counterattacks immediately.
+  - Indirect units do not counterattack (assumed).
+
+Capture + Income + Production
+- Capturable tiles: Base, Factory, HQ.
+- Only INF can capture.
+- Each capturable tile has Capture Points (CP) = 10.
+- If an INF ends its action on an enemy/neutral capturable tile, capture progresses:
+    CP -= INF current HP.
+  CP persists across turns. If a different side starts capturing, CP resets to 10 (assumed).
+  When CP <= 0: tile ownership flips to capturer; CP resets to 10; capture ends.
+- Income: At start of each side’s turn, they gain +1000 funds per owned capturable tile (Base/Factory/HQ).
+- Production: On your turn, select an owned Factory with no unit on it -> Produce menu.
+  Spend funds to spawn a unit on that Factory tile. New unit is marked spent this turn.
+
+Turn structure
+- Player goes first.
+- Start of turn: gain income; clear spent status for that side.
+- Act with units; End Turn.
+- Victory/Defeat:
+  - Capture enemy HQ => immediate win.
+  - If all enemy units destroyed => win.
+  - If your HQ captured OR you have no units => lose.
+
+Fog-of-war
+- None (assumed off for clarity in a compact campaign).
+
+AI assumptions
+- AI is deterministic and structured (no random).
+- AI evaluates candidate moves (move+attack or move/capture or produce) with a heuristic:
+  unit value, expected trades, kills, HQ pressure, stopping captures, terrain defense.
+- Limited branching: samples best destinations, uses shortest paths (A*/Dijkstra) for movement.
+================================================================================
+-->
+
+<script type="module">
+import * as THREE from "https://unpkg.com/three@0.160.0/build/three.module.js";
+import { OrbitControls } from "https://unpkg.com/three@0.160.0/examples/jsm/controls/OrbitControls.js";
+
+/* =========================
+   Data (Terrain, Units, Missions)
+   ========================= */
+
+const TEAM = { PLAYER:0, AI:1 };
+const TEAM_NAME = ["Player","AI"];
+const TEAM_COLOR = [0x4aa3ff, 0xff5a6a];
+
+const TerrainTypes = {
+  P: { name:"Plains",  def:0, h:0.10, color:0x2b5f34 },
+  F: { name:"Forest",  def:1, h:0.18, color:0x24522d },
+  M: { name:"Mountain",def:2, h:0.33, color:0x4b4f55 },
+  R: { name:"Road",    def:0, h:0.08, color:0x5b4b3a },
+  W: { name:"Water",   def:0, h:-0.02,color:0x12324f, impassable:true },
+  B: { name:"Base",    def:1, h:0.10, color:0x2f6f4f, capturable:true, income:1000, kind:"base" },
+  X: { name:"Factory", def:1, h:0.10, color:0x2f6b72, capturable:true, income:1000, kind:"factory" },
+  H: { name:"HQ",      def:2, h:0.12, color:0x5a3b64, capturable:true, income:1000, kind:"hq" },
+};
+
+const MoveType = { FOOT:"foot", WHEEL:"wheel", TREAD:"tread", AIR:"air" };
+
+const MoveCost = {
+  [MoveType.FOOT]:  { P:1,F:1,M:2,R:1,W:Infinity,B:1,X:1,H:1 },
+  [MoveType.WHEEL]: { P:1,F:3,M:Infinity,R:1,W:Infinity,B:1,X:1,H:1 },
+  [MoveType.TREAD]: { P:1,F:2,M:3,R:1,W:Infinity,B:1,X:1,H:1 },
+  [MoveType.AIR]:   { P:1,F:1,M:1,R:1,W:1,B:1,X:1,H:1 }, // (air units omitted in roster)
+};
+
+const ArmorClass = { SOFT:"soft", LIGHT:"light", HEAVY:"heavy" };
+
+// BaseDamageVs values are tuned for “classic-feel” trades (deterministic).
+// Damage formula later scales by HP and terrain defense.
+const UnitTypes = {
+  INF: {
+    name:"INF", full:"Infantry", armor:ArmorClass.SOFT,
+    maxHP:10, move:3, moveType:MoveType.FOOT, minR:1, maxR:1,
+    direct:true, canCapture:true, cost:1000,
+    baseDamageVs:{ soft:5, light:3, heavy:2 },
+    def:1, value:1.0
+  },
+  RECON: {
+    name:"RECON", full:"Recon", armor:ArmorClass.LIGHT,
+    maxHP:10, move:6, moveType:MoveType.WHEEL, minR:1, maxR:1,
+    direct:true, canCapture:false, cost:4000,
+    baseDamageVs:{ soft:6, light:4, heavy:2 },
+    def:1, value:2.2
+  },
+  TANK: {
+    name:"TANK", full:"Tank", armor:ArmorClass.HEAVY,
+    maxHP:10, move:5, moveType:MoveType.TREAD, minR:1, maxR:1,
+    direct:true, canCapture:false, cost:7000,
+    baseDamageVs:{ soft:8, light:7, heavy:5 },
+    def:3, value:3.6
+  },
+  HEAVY: {
+    name:"HEAVY", full:"Heavy Tank", armor:ArmorClass.HEAVY,
+    maxHP:10, move:4, moveType:MoveType.TREAD, minR:1, maxR:1,
+    direct:true, canCapture:false, cost:12000,
+    baseDamageVs:{ soft:9, light:8, heavy:7 },
+    def:4, value:5.2
+  },
+  ARTY: {
+    name:"ARTY", full:"Artillery", armor:ArmorClass.LIGHT,
+    maxHP:10, move:4, moveType:MoveType.TREAD, minR:2, maxR:3,
+    direct:false, canCapture:false, cost:6000,
+    baseDamageVs:{ soft:9, light:7, heavy:6 },
+    def:1, value:3.1
+  },
+  AA: {
+    name:"AA", full:"Anti-Armor", armor:ArmorClass.LIGHT,
+    maxHP:10, move:4, moveType:MoveType.TREAD, minR:1, maxR:1,
+    direct:true, canCapture:false, cost:6000,
+    baseDamageVs:{ soft:7, light:6, heavy:5 },
+    def:2, value:3.0
+  },
+};
+
+const ProduceList = ["INF","RECON","TANK","ARTY","AA","HEAVY"];
+
+function makeMission({id, name, desc, size=16, rows, props, player, ai, funds, aiParams, objective}) {
+  return { id,name,desc,size,rows,props,player,ai,funds,aiParams,objective };
+}
+
+/*
+  Missions are original. Maps use chars:
+  P plains '.'  F forest 'f'  M mountain 'm'  R road 'r'  W water 'w'
+  B base 'b'  X factory 'x'  H HQ player 'H'  enemy HQ 'h' (both treated as 'H' terrain with owner)
+*/
+const Missions = [
+  makeMission({
+    id:1,
+    name:"Mission 1 — First Contact",
+    desc:"Learn the basics. Push down the central road and capture the enemy HQ.",
+    size:17,
+    rows:[
+      "....f....r....f..",
+      "...ff...rrr...ff.",
+      "..f..m..r.r..m..f",
+      ".....m..r.r..m...",
+      "..b..m..r.r..m..b",
+      ".....m..r.r..m...",
+      "....f...rrr...f..",
+      "....f....r....f..",
+      "....f....r....f..",
+      "..f....rrr...f...",
+      "..b..m..r.r..m..b",
+      "...m.m..r.r..m.m.",
+      "....m...r.r...m..",
+      "..f..m..r.r..m..f",
+      ".ff...rrr...ff...",
+      "..f....r....f....",
+      "..f....r....f....",
+    ],
+    props:{
+      // ownership for capturable tiles by coordinates "x,y": TEAM
+      // We'll place HQs by units list for clarity; terrain char 'H' and 'h' not used in rows to keep layout simple.
+    },
+    player:{
+      hq:{x:2,y:15},
+      units:[
+        {type:"INF",x:2,y:14},
+        {type:"INF",x:3,y:15},
+        {type:"RECON",x:4,y:15},
+        {type:"TANK",x:3,y:14},
+      ]
+    },
+    ai:{
+      hq:{x:13,y:2},
+      units:[
+        {type:"INF",x:13,y:3},
+        {type:"INF",x:12,y:2},
+        {type:"RECON",x:12,y:3},
+        {type:"TANK",x:11,y:2},
+      ]
+    },
+    funds:{ player:6000, ai:6000 },
+    aiParams:{ depth:1, aggression:0.9, prodFocus:0.4, sample:18 },
+    objective:"Capture the enemy HQ or eliminate all enemy units. Defend your HQ."
+  }),
+
+  makeMission({
+    id:2,
+    name:"Mission 2 — The Factory Line",
+    desc:"Factories come online. Outproduce and flank through forests.",
+    size:17,
+    rows:[
+      "..f..f....r....f.",
+      ".ff..f..rrrr..ff.",
+      "..f..m..r..r..f..",
+      "...m.m..r..r..m..",
+      ".b..m...r..r...b.",
+      ".....f..r..r..f..",
+      "...x....rrrr....x",
+      "....f....r....f..",
+      "....f....r....f..",
+      "...x....rrrr....x",
+      "..f..f..r..r..f..",
+      ".b..m...r..r...b.",
+      "..m.m..r..r..m...",
+      "..f..m..r..r..f..",
+      ".ff..f..rrrr..ff.",
+      "..f..f....r....f.",
+      "....f.....r...f..",
+    ],
+    player:{ hq:{x:2,y:15}, units:[
+      {type:"INF",x:2,y:14},
+      {type:"INF",x:3,y:15},
+      {type:"RECON",x:4,y:15},
+      {type:"TANK",x:3,y:14},
+      {type:"ARTY",x:1,y:15},
+    ]},
+    ai:{ hq:{x:13,y:2}, units:[
+      {type:"INF",x:13,y:3},
+      {type:"INF",x:12,y:2},
+      {type:"RECON",x:12,y:3},
+      {type:"TANK",x:11,y:2},
+      {type:"ARTY",x:15,y:2},
+    ]},
+    funds:{ player:8000, ai:8000 },
+    aiParams:{ depth:1, aggression:1.0, prodFocus:0.8, sample:22 },
+    objective:"Use factories to produce units. Capture bases to increase income."
+  }),
+
+  makeMission({
+    id:3,
+    name:"Mission 3 — River Teeth",
+    desc:"Multiple crossings. Artillery punishes chokepoints; find a safe bridgehead.",
+    size:18,
+    rows:[
+      "....f..wwwwww..f..",
+      "...ff..w....w..ff.",
+      "..f..m.w.xx.w.m..f",
+      ".....m.w....w.m...",
+      "..b..m.w....w.m..b",
+      ".....m.w....w.m...",
+      "....f.w.rrrr.w.f..",
+      "....f.w.r..r.w.f..",
+      "....f.w.r..r.w.f..",
+      "..f..w.rrrr.w..f..",
+      "..b..m.w....w.m..b",
+      "...m.m.w....w.m.m.",
+      "....m.w.xx.w.m....",
+      "..f..m.w....w.m..f",
+      ".ff..f..w....w..ff",
+      "..f..f..wwwwww..f.",
+      "..f..f....r....f..",
+    ],
+    player:{ hq:{x:2,y:15}, units:[
+      {type:"INF",x:2,y:14},
+      {type:"INF",x:3,y:15},
+      {type:"RECON",x:4,y:15},
+      {type:"TANK",x:3,y:14},
+      {type:"ARTY",x:1,y:15},
+      {type:"AA",x:2,y:13},
+    ]},
+    ai:{ hq:{x:15,y:2}, units:[
+      {type:"INF",x:15,y:3},
+      {type:"INF",x:14,y:2},
+      {type:"RECON",x:14,y:3},
+      {type:"TANK",x:13,y:2},
+      {type:"ARTY",x:16,y:2},
+      {type:"AA",x:15,y:1},
+    ]},
+    funds:{ player:9000, ai:9000 },
+    aiParams:{ depth:1, aggression:1.05, prodFocus:0.9, sample:26 },
+    objective:"Secure a crossing and break through. Protect your artillery; punish theirs."
+  }),
+
+  makeMission({
+    id:4,
+    name:"Mission 4 — Mountain Clamp",
+    desc:"High defense terrain. Capture bases to finance heavy units and crack the center.",
+    size:18,
+    rows:[
+      "mmm..f....r....f..",
+      "mm...f..rrrr..ff..",
+      "m..f..m.r..r..m..m",
+      "..m.m..r..r..m.m..",
+      ".b..m..rr..rr..m..",
+      "...m...r....r...m.",
+      "..x....rrrr....x..",
+      "....f..r..r..f....",
+      "....f..r..r..f....",
+      "..x....rrrr....x..",
+      ".m..m..rr..rr..m.b",
+      ".m...r....r...m...",
+      "..m.m..r..r..m.m..",
+      "m..m..m.r..r..m..f",
+      "..ff..rrrr..f...mm",
+      "..f....r....f..mmm",
+      "..f....r....f.....",
+    ],
+    player:{ hq:{x:1,y:15}, units:[
+      {type:"INF",x:1,y:14},
+      {type:"INF",x:2,y:15},
+      {type:"RECON",x:3,y:15},
+      {type:"TANK",x:2,y:14},
+      {type:"ARTY",x:0,y:15},
+      {type:"AA",x:1,y:13},
+    ]},
+    ai:{ hq:{x:15,y:1}, units:[
+      {type:"INF",x:15,y:2},
+      {type:"INF",x:14,y:1},
+      {type:"RECON",x:14,y:2},
+      {type:"TANK",x:13,y:1},
+      {type:"ARTY",x:16,y:1},
+      {type:"AA",x:15,y:0},
+      {type:"HEAVY",x:13,y:3},
+    ]},
+    funds:{ player:10000, ai:11000 },
+    aiParams:{ depth:1, aggression:1.1, prodFocus:1.0, sample:28 },
+    objective:"Use mountains and forests for defense. Build heavies to win trades."
+  }),
+
+  makeMission({
+    id:5,
+    name:"Mission 5 — The Last Line (Finale)",
+    desc:"A fortified belt and two factories. Break the defense, stop counter-captures, finish at HQ.",
+    size:19,
+    rows:[
+      "....f..m..r..m..f..",
+      "..ff..m..rrrr..m.ff",
+      "..f..mm.r..r.mm..f.",
+      "...m..m.r..r.m..m..",
+      ".b..m..rr..rr..m..b",
+      "...m..r..xx..r..m..",
+      "..x...rrrrrrrr...x.",
+      "....f..r..r..f.....",
+      "....f..r..r..f.....",
+      ".x....rrrrrrrr....x",
+      "..m..r..xx..r..m...",
+      "b..m..rr..rr..m..b.",
+      "..m..m.r..r.m..m...",
+      ".f..mm.r..r.mm..f..",
+      "ff.m..rrrr..m..m.ff",
+      "..f..m..r..m..f....",
+      "..f..m..r..m..f....",
+    ],
+    player:{ hq:{x:1,y:15}, units:[
+      {type:"INF",x:1,y:14},
+      {type:"INF",x:2,y:15},
+      {type:"RECON",x:3,y:15},
+      {type:"TANK",x:2,y:14},
+      {type:"ARTY",x:0,y:15},
+      {type:"AA",x:1,y:13},
+      {type:"HEAVY",x:3,y:14},
+    ]},
+    ai:{ hq:{x:16,y:1}, units:[
+      {type:"INF",x:16,y:2},
+      {type:"INF",x:15,y:1},
+      {type:"RECON",x:15,y:2},
+      {type:"TANK",x:14,y:1},
+      {type:"ARTY",x:17,y:1},
+      {type:"AA",x:16,y:0},
+      {type:"HEAVY",x:14,y:3},
+      {type:"HEAVY",x:13,y:4},
+      {type:"ARTY",x:12,y:2},
+    ]},
+    funds:{ player:12000, ai:14000 },
+    aiParams:{ depth:1, aggression:1.15, prodFocus:1.0, sample:32 },
+    objective:"Final mission. Crack the belt and capture the enemy HQ. Expect heavy resistance."
+  }),
+];
+
+/* =========================
+   Storage
+   ========================= */
+const LS_KEYS = {
+  PROGRESS: "steel_front_progress_v1",
+  AUTOSAVE: "steel_front_autosave_v1",
+};
+function loadProgress() {
+  try {
+    const raw = localStorage.getItem(LS_KEYS.PROGRESS);
+    if (!raw) return { unlocked: 1, completed: [] };
+    const p = JSON.parse(raw);
+    return { unlocked: Math.max(1, p.unlocked||1), completed: Array.isArray(p.completed)?p.completed:[] };
+  } catch { return { unlocked: 1, completed: [] }; }
+}
+function saveProgress(p) {
+  localStorage.setItem(LS_KEYS.PROGRESS, JSON.stringify(p));
+}
+function clearProgress() {
+  localStorage.removeItem(LS_KEYS.PROGRESS);
+  localStorage.removeItem(LS_KEYS.AUTOSAVE);
+}
+function saveAutosave(state) {
+  try {
+    localStorage.setItem(LS_KEYS.AUTOSAVE, JSON.stringify(state));
+  } catch (e) {
+    console.warn("Autosave failed:", e.message);
+  }
+}
+function loadAutosave() {
+  try {
+    const raw = localStorage.getItem(LS_KEYS.AUTOSAVE);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch { return null; }
+}
+
+/* =========================
+   Utility
+   ========================= */
+const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+
+// === Named Constants ===
+const VFX_LIFETIME = 0.7;
+const DEFENSE_SCALE_FACTOR = 0.07;
+const MIN_INFANTRY_COUNT = 2;
+
+// === Safe DOM Helper ===
+const getEl = (id) => {
+  const el = document.getElementById(id);
+  if (!el) console.warn(`Missing DOM element: ${id}`);
+  return el;
+};
+
+// === HTML Escape Helper ===
+const htmlEscape = (s) => String(s).replace(/[&<>"']/g, c => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
+}[c]));
+
+// === Safe Key Parsing ===
+function parseKeyQR(key) {
+  const parts = key.split(",");
+  if (parts.length !== 2) return null;
+  const q = Number(parts[0]), r = Number(parts[1]);
+  if (isNaN(q) || isNaN(r)) return null;
+  return { q, r };
+}
+
+// === Hex Grid Utilities ===
+// This game uses THREE coordinate systems for hex grids:
+// 1. AXIAL (q, r): Primary internal storage format. Used by grid Map, unit positions.
+// 2. CUBE (x, y, z): Used for distance calculations where x + y + z = 0.
+// 3. OFFSET (col, row): Used in mission map definitions (odd-r convention).
+// Mission maps are parsed from offset -> axial. All runtime logic uses axial.
+const HEX_SIZE = 1.0;
+const SQRT3 = Math.sqrt(3);
+const keyQR = (q, r) => `${q},${r}`;
+
+// Convert axial (q,r) to cube (x,y,z) coordinates
+const axialToCube = (q, r) => ({ x: q, z: r, y: -q - r });
+
+// Hex distance using cube coordinates
+const hexDistance = (a, b) => {
+  const ca = axialToCube(a.q, a.r);
+  const cb = axialToCube(b.q, b.r);
+  return Math.max(Math.abs(ca.x - cb.x), Math.abs(ca.y - cb.y), Math.abs(ca.z - cb.z));
+};
+
+// Convert hex (q,r) to world position (flat-top hex orientation)
+const hexToWorld = (q, r) => ({
+  x: HEX_SIZE * (3 / 2 * q),
+  z: HEX_SIZE * (SQRT3 / 2 * q + SQRT3 * r)
+});
+
+// Round fractional hex to nearest hex
+const hexRound = (q, r) => {
+  const cube = axialToCube(q, r);
+  let rx = Math.round(cube.x), ry = Math.round(cube.y), rz = Math.round(cube.z);
+  const dx = Math.abs(rx - cube.x), dy = Math.abs(ry - cube.y), dz = Math.abs(rz - cube.z);
+  if (dx > dy && dx > dz) rx = -ry - rz;
+  else if (dy > dz) ry = -rx - rz;
+  else rz = -rx - ry;
+  return { q: rx, r: rz };
+};
+
+// Convert world position to hex (q,r)
+// Flat-top hex orientation (inverse of hexToWorld)
+const worldToHex = (x, z) => {
+  const q = (2 / 3 * x) / HEX_SIZE;
+  const r = (-1 / 3 * x + SQRT3 / 3 * z) / HEX_SIZE;
+  return hexRound(q, r);
+};
+
+// 6 hex neighbor directions (axial coordinates)
+const HEX_DIRECTIONS = [
+  { dq: 1, dr: 0 },   // E
+  { dq: 1, dr: -1 },  // NE
+  { dq: 0, dr: -1 },  // NW
+  { dq: -1, dr: 0 },  // W
+  { dq: -1, dr: 1 },  // SW
+  { dq: 0, dr: 1 }    // SE
+];
+
+const hexNeighbors = (q, r) => HEX_DIRECTIONS.map(d => ({ q: q + d.dq, r: r + d.dr }));
+
+// Convert offset coordinates (col, row) to axial (q, r) - odd-r offset
+const offsetToAxial = (col, row) => ({ q: col - Math.floor(row / 2), r: row });
+
+// Convert axial (q, r) to offset coordinates (col, row) - odd-r offset
+const axialToOffset = (q, r) => ({ col: q + Math.floor(r / 2), row: r });
+
+function deepClone(obj){ return JSON.parse(JSON.stringify(obj)); }
+
+function lerp(a,b,t){ return a+(b-a)*t; }
+
+function formatFunds(n){ return `$${Math.floor(n).toLocaleString()}`; }
+
+function hexToCss(hex){
+  const r=(hex>>16)&255,g=(hex>>8)&255,b=hex&255;
+  return `rgb(${r},${g},${b})`;
+}
+
+/* =========================
+   GameState
+   ========================= */
+class GameState {
+  constructor() {
+    this.reset();
+  }
+  reset() {
+    this.mission = null;
+    this.width = 16;
+    this.height = 16;
+    this.grid = new Map(); // keyQR -> terrain char (axial coords)
+    this.owners = new Map(); // capturable tile owner: keyQR->team
+    this.capture = new Map(); // keyQR-> { cp, team|null }
+    this.units = []; // {id, type, team, hp, q,r, spent, movedFrom?}
+    this.nextUnitId = 1;
+    this.turn = 1;
+    this.side = TEAM.PLAYER;
+    this.funds = [0,0];
+    this.gameOver = false;
+    this.winner = null;
+    this.log = [];
+    this.objective = "";
+  }
+
+  toSave() {
+    return {
+      version:2,
+      missionId:this.mission?.id ?? null,
+      width:this.width,
+      height:this.height,
+      grid:Array.from(this.grid.entries()),
+      owners:Array.from(this.owners.entries()),
+      capture:Array.from(this.capture.entries()),
+      units:this.units,
+      nextUnitId:this.nextUnitId,
+      turn:this.turn,
+      side:this.side,
+      funds:this.funds,
+      gameOver:this.gameOver,
+      winner:this.winner,
+      log:this.log.slice(-50),
+      objective:this.objective,
+    };
+  }
+  fromSave(obj) {
+    this.reset();
+    this.mission = Missions.find(m=>m.id===obj.missionId) || null;
+    this.width = obj.width || obj.size || 16;
+    this.height = obj.height || obj.size || 16;
+    this.grid = new Map(obj.grid||[]);
+    this.owners = new Map(obj.owners||[]);
+    this.capture = new Map(obj.capture||[]);
+    this.units = obj.units||[];
+    this.nextUnitId = obj.nextUnitId||1;
+    this.turn = obj.turn||1;
+    this.side = obj.side ?? TEAM.PLAYER;
+    this.funds = obj.funds || [0,0];
+    this.gameOver = !!obj.gameOver;
+    this.winner = obj.winner ?? null;
+    this.log = obj.log || [];
+    this.objective = obj.objective || (this.mission?.objective ?? "");
+  }
+
+  // Hex coordinate bounds check
+  inBounds(q,r){
+    const off = axialToOffset(q, r);
+    return off.col >= 0 && off.row >= 0 && off.col < this.width && off.row < this.height;
+  }
+
+  // Get terrain at hex (q, r)
+  tAt(q,r){ return this.grid.get(keyQR(q,r)) ?? "P"; }
+
+  tileIsCapturable(q,r){
+    const t=this.tAt(q,r);
+    return !!TerrainTypes[t]?.capturable;
+  }
+  tileKind(q,r){
+    const t=this.tAt(q,r);
+    return TerrainTypes[t]?.kind || null;
+  }
+  tileOwner(q,r){
+    return this.owners.get(keyQR(q,r)) ?? null;
+  }
+  setTileOwner(q,r,team){
+    this.owners.set(keyQR(q,r), team);
+  }
+
+  unitAt(q,r){
+    return this.units.find(u=>u.q===q && u.r===r && u.hp>0) || null;
+  }
+  unitsOf(team){
+    return this.units.filter(u=>u.team===team && u.hp>0);
+  }
+  enemyOf(team){
+    return this.units.filter(u=>u.team!==team && u.hp>0);
+  }
+
+  addLog(text, tone="info"){
+    const stamp = `T${this.turn} ${TEAM_NAME[this.side]}`;
+    this.log.push({stamp, text, tone});
+    if (this.log.length>200) this.log.shift();
+  }
+
+  addUnit(type, team, q,r, spent=false) {
+    const u = {
+      id: this.nextUnitId++,
+      type,
+      team,
+      hp: UnitTypes[type].maxHP,
+      q,r,
+      spent: !!spent,
+      movedFrom: null,
+      attacked: false,
+    };
+    this.units.push(u);
+    return u;
+  }
+
+  removeUnit(unitId){
+    const u=this.units.find(x=>x.id===unitId);
+    if (u) u.hp=0;
+  }
+
+  startMission(mission) {
+    this.reset();
+    this.mission = mission;
+    // size determined by longest row
+    this.width = mission.size ?? 16;
+    this.height = mission.size ?? 16;
+    // normalize rows
+    const rows = mission.rows.map(r=>r.replace(/ /g,""));
+    // Build hex grid from offset coordinate rows (convert to axial)
+    this.grid = new Map();
+    for (let row=0; row<this.height; row++){
+      const rowStr = (rows[row] || "").padEnd(this.width,'.').slice(0,this.width);
+      for (let col=0; col<this.width; col++){
+        const ch = rowStr[col];
+        let terrain = 'P';
+        if (ch==='.') terrain = 'P';
+        else if (ch==='f') terrain = 'F';
+        else if (ch==='m') terrain = 'M';
+        else if (ch==='r') terrain = 'R';
+        else if (ch==='w') terrain = 'W';
+        else if (ch==='b') terrain = 'B';
+        else if (ch==='x') terrain = 'X';
+        else if (ch==='H' || ch==='h') terrain = 'H';
+        // Convert offset (col, row) to axial (q, r)
+        const ax = offsetToAxial(col, row);
+        this.grid.set(keyQR(ax.q, ax.r), terrain);
+      }
+    }
+
+    // Setup default owners for capturable tiles as neutral (null owner)
+    for (const [key, terrain] of this.grid.entries()) {
+      if (TerrainTypes[terrain]?.capturable) {
+        this.capture.set(key, { cp:10, team:null });
+      }
+    }
+
+    // Place HQ terrain + owners (convert offset to axial)
+    const pHQoff = mission.player.hq;
+    const aHQoff = mission.ai.hq;
+    const pHQ = offsetToAxial(pHQoff.x, pHQoff.y);
+    const aHQ = offsetToAxial(aHQoff.x, aHQoff.y);
+    this.grid.set(keyQR(pHQ.q, pHQ.r), 'H');
+    this.grid.set(keyQR(aHQ.q, aHQ.r), 'H');
+    this.setTileOwner(pHQ.q, pHQ.r, TEAM.PLAYER);
+    this.setTileOwner(aHQ.q, aHQ.r, TEAM.AI);
+
+    // Initial owners from props if any (these use offset coords too)
+    if (mission.props){
+      for (const [k,v] of Object.entries(mission.props)){
+        // k is "x,y" in offset coords, convert to axial
+        const [ox, oy] = k.split(",").map(Number);
+        const ax = offsetToAxial(ox, oy);
+        this.owners.set(keyQR(ax.q, ax.r), v);
+      }
+    }
+
+    // Units (convert offset to axial) with validation
+    for (const u of mission.player.units) {
+      const ax = offsetToAxial(u.x, u.y);
+      if (!this.inBounds(ax.q, ax.r)) {
+        console.warn(`Player unit ${u.type} placed out of bounds at offset (${u.x},${u.y})`);
+      }
+      const terrain = this.tAt(ax.q, ax.r);
+      if (terrain === 'W') {
+        console.warn(`Player unit ${u.type} placed on water at offset (${u.x},${u.y})`);
+      }
+      this.addUnit(u.type, TEAM.PLAYER, ax.q, ax.r);
+    }
+    for (const u of mission.ai.units) {
+      const ax = offsetToAxial(u.x, u.y);
+      if (!this.inBounds(ax.q, ax.r)) {
+        console.warn(`AI unit ${u.type} placed out of bounds at offset (${u.x},${u.y})`);
+      }
+      const terrain = this.tAt(ax.q, ax.r);
+      if (terrain === 'W') {
+        console.warn(`AI unit ${u.type} placed on water at offset (${u.x},${u.y})`);
+      }
+      this.addUnit(u.type, TEAM.AI, ax.q, ax.r);
+    }
+
+    // Funds
+    this.funds[TEAM.PLAYER] = mission.funds?.player ?? 0;
+    this.funds[TEAM.AI] = mission.funds?.ai ?? 0;
+
+    this.turn = 1;
+    this.side = TEAM.PLAYER;
+    this.objective = mission.objective || "";
+    this.addLog(`Mission started: ${mission.name}`);
+    this.startTurnIncomeAndReady();
+    this.checkGameOver();
+  }
+
+  startTurnIncomeAndReady() {
+    // income - iterate over grid Map
+    const income = [0,0];
+    for (const [key, terrain] of this.grid.entries()) {
+      const info = TerrainTypes[terrain];
+      if (info?.capturable && info.income){
+        const coords = parseKeyQR(key);
+        if (!coords) continue;
+        const { q, r } = coords;
+        const own = this.tileOwner(q, r);
+        if (own===TEAM.PLAYER || own===TEAM.AI) income[own]+=info.income;
+      }
+    }
+    this.funds[this.side] += income[this.side];
+    this.addLog(`${TEAM_NAME[this.side]} income +${income[this.side]} (${formatFunds(this.funds[this.side])}).`, "info");
+
+    // ready units for side
+    for (const u of this.unitsOf(this.side)){
+      u.spent = false;
+      u.movedFrom = null;
+      u.attacked = false;
+    }
+  }
+
+  endTurn() {
+    if (this.gameOver) return;
+    // finalize captures for side? In this ruleset capture occurs when INF ends action on tile; we process on "wait" or after attack/move end.
+    // Here we just swap sides.
+    this.side = (this.side===TEAM.PLAYER)?TEAM.AI:TEAM.PLAYER;
+    if (this.side===TEAM.PLAYER) this.turn++;
+    this.startTurnIncomeAndReady();
+    this.checkGameOver();
+  }
+
+  movementCost(type, terrainChar) {
+    const mt = UnitTypes[type].moveType;
+    return MoveCost[mt][terrainChar] ?? Infinity;
+  }
+
+  canEnter(type, q,r) {
+    if (!this.inBounds(q,r)) return false;
+    const t=this.tAt(q,r);
+    const cost=this.movementCost(type, t);
+    if (!isFinite(cost)) return false;
+    const occ=this.unitAt(q,r);
+    if (occ) return false;
+    return true;
+  }
+
+  computeReachable(unit) {
+    const maxMP = UnitTypes[unit.type].move;
+    const dist = new Map(); // keyQR -> cost
+    const prev = new Map(); // keyQR -> prevKeyQR
+    const startK = keyQR(unit.q, unit.r);
+    dist.set(startK, 0);
+
+    // Dijkstra with hex directions
+    const pq = [{q:unit.q, r:unit.r, d:0}];
+    while(pq.length){
+      // pop min (small grid; cheap)
+      pq.sort((a,b)=>a.d-b.d);
+      const cur = pq.shift();
+      const curK = keyQR(cur.q, cur.r);
+      if (cur.d !== dist.get(curK)) continue;
+
+      // 6 hex neighbor directions
+      for (const dir of HEX_DIRECTIONS){
+        const nq = cur.q + dir.dq, nr = cur.r + dir.dr;
+        if (!this.inBounds(nq, nr)) continue;
+        // allow staying on own start even if occupied by self
+        const occ = this.unitAt(nq, nr);
+        if (occ && !(nq===unit.q && nr===unit.r)) continue;
+        const c = this.movementCost(unit.type, this.tAt(nq, nr));
+        if (!isFinite(c)) continue;
+        const nd = cur.d + c;
+        const nK = keyQR(nq, nr);
+        const oldDist = dist.get(nK) ?? Infinity;
+        if (nd<=maxMP && nd<oldDist){
+          dist.set(nK, nd);
+          prev.set(nK, curK);
+          pq.push({q:nq, r:nr, d:nd});
+        }
+      }
+    }
+
+    const tiles=[];
+    for (const [key, cost] of dist.entries()) {
+      if (cost <= maxMP) {
+        const [q, r] = key.split(",").map(Number);
+        tiles.push({q, r, cost});
+      }
+    }
+    return {dist, prev, tiles};
+  }
+
+  reconstructPath(prev, from, to){
+    const fromK = keyQR(from.q, from.r);
+    let k = keyQR(to.q, to.r);
+    const path=[];
+    while(k && k!==fromK){
+      const [q, r] = k.split(",").map(Number);
+      path.push({q, r});
+      k = prev.get(k);
+    }
+    path.reverse();
+    return path;
+  }
+
+  tilesInRange(from, minR, maxR){
+    const out=[];
+    // Iterate over all hexes in range using hex distance
+    for (const key of this.grid.keys()) {
+      const [q, r] = key.split(",").map(Number);
+      const d = hexDistance(from, {q, r});
+      if (d>=minR && d<=maxR) out.push({q, r});
+    }
+    return out;
+  }
+
+  canAttack(attacker, target, attackerPos=null){
+    const a=attacker, t=target;
+    if (!a || !t) return false;
+    if (a.team===t.team) return false;
+    const ut=UnitTypes[a.type];
+    const pos=attackerPos || {q:a.q, r:a.r};
+    const d = hexDistance(pos, {q:t.q, r:t.r});
+    return d>=ut.minR && d<=ut.maxR;
+  }
+
+  computeDamage(attacker, target, attackerPos=null){
+    const a=attacker, t=target;
+    const ua=UnitTypes[a.type];
+    if (!ua) { console.warn(`Unknown unit type: ${a.type}`); return 0; }
+    const ut=UnitTypes[t.type];
+    if (!ut) { console.warn(`Unknown unit type: ${t.type}`); return 0; }
+    const armor = ut.armor;
+    const base = ua.baseDamageVs[armor] ?? 0;
+
+    const pos=attackerPos || {q:a.q, r:a.r};
+    const terrDef = TerrainTypes[this.tAt(t.q, t.r)]?.def ?? 0;
+    const hpScale = (a.hp / 10);
+    const defScale = (1 - DEFENSE_SCALE_FACTOR*terrDef);
+    const dmg = Math.floor(base * hpScale * defScale);
+    return clamp(dmg, 0, 10);
+  }
+
+  computeCounterDamage(attacker, target, attackerPos=null){
+    // counter only if target is direct-fire and can reach attacker tile from its tile
+    const ua=UnitTypes[target.type];
+    if (!ua.direct || ua.minR>1) return 0;
+    const pos=attackerPos || {q:attacker.q, r:attacker.r};
+    const d = hexDistance({q:target.q, r:target.r}, pos);
+    if (d<ua.minR || d>ua.maxR) return 0;
+    // Indirect units never counter (already filtered by direct/minR)
+    // Compute damage with roles swapped
+    return this.computeDamage(target, attacker, {q:target.q, r:target.r});
+  }
+
+  applyAttack(attacker, target, attackerPos=null){
+    if (this.gameOver) return {ok:false};
+    const pos=attackerPos || {q:attacker.q, r:attacker.r};
+    if (!this.canAttack(attacker,target,pos)) return {ok:false};
+
+    const out = this.computeDamage(attacker, target, pos);
+    const counter = UnitTypes[attacker.type].direct ? this.computeCounterDamage(attacker, target, pos) : 0;
+
+    target.hp = clamp(target.hp - out, 0, 10);
+    let killed = target.hp===0;
+
+    // Counter if target survived
+    if (!killed && counter>0){
+      attacker.hp = clamp(attacker.hp - counter, 0, 10);
+    }
+    const aName = `${TEAM_NAME[attacker.team]} ${UnitTypes[attacker.type].name}#${attacker.id}`;
+    const tName = `${TEAM_NAME[target.team]} ${UnitTypes[target.type].name}#${target.id}`;
+    let msg = `${aName} attacked ${tName} for ${out} damage`;
+    if (counter>0) msg += ` (counter ${counter})`;
+    if (killed) msg += ` — destroyed!`;
+    if (attacker.hp===0) msg += ` Attacker destroyed by counter!`;
+    this.addLog(msg, killed? "good":"info");
+
+    // clean up dead
+    if (target.hp===0){
+      // free tile
+    }
+    if (attacker.hp===0){
+      // dead
+    }
+    this.checkGameOver();
+    return {ok:true, out, counter, killed, attackerDied: attacker.hp===0};
+  }
+
+  applyCaptureIfAny(unit){
+    const ut=UnitTypes[unit.type];
+    if (!ut.canCapture) return;
+    const q=unit.q, r=unit.r;
+    if (!this.tileIsCapturable(q,r)) return;
+
+    const owner = this.tileOwner(q,r);
+    if (owner===unit.team) return;
+
+    const k=keyQR(q,r);
+    let cap = this.capture.get(k) || {cp:10, team:null};
+    // Intentional: When a different team starts capturing, progress resets to 10 CP.
+    // This prevents "stealing" partial captures and makes defending worthwhile.
+    if (cap.team!==null && cap.team!==unit.team){
+      cap = {cp:10, team:unit.team};
+    } else {
+      cap.team = unit.team;
+    }
+    cap.cp -= unit.hp;
+    this.capture.set(k, cap);
+
+    const kind = this.tileKind(q,r);
+    this.addLog(`${TEAM_NAME[unit.team]} INF captures ${kind?.toUpperCase()||"site"} at (${q},${r}) — CP ${Math.max(0,cap.cp)}/10`, "info");
+
+    if (cap.cp<=0){
+      this.setTileOwner(q,r, unit.team);
+      this.capture.set(k, {cp:10, team:null});
+      this.addLog(`${TEAM_NAME[unit.team]} captured ${kind?.toUpperCase()||"site"} at (${q},${r})!`, "good");
+      // HQ capture is instant win
+      if (kind==="hq"){
+        this.gameOver=true;
+        this.winner = unit.team;
+        this.addLog(`${TEAM_NAME[unit.team]} captured the HQ — mission complete!`, "good");
+      }
+    }
+  }
+
+  checkGameOver(){
+    if (this.gameOver) return;
+    // if either side has no units
+    const pAlive = this.unitsOf(TEAM.PLAYER).length;
+    const aAlive = this.unitsOf(TEAM.AI).length;
+    if (pAlive===0){
+      this.gameOver=true; this.winner=TEAM.AI;
+      this.addLog(`Player has no units left — defeat.`, "bad");
+      return;
+    }
+    if (aAlive===0){
+      this.gameOver=true; this.winner=TEAM.PLAYER;
+      this.addLog(`Enemy eliminated — victory!`, "good");
+      return;
+    }
+    // HQ captured check via owners - iterate over grid map
+    let pHQ=null, aHQ=null;
+    for (const [key, terrain] of this.grid.entries()) {
+      if (terrain === 'H') {
+        const [q, r] = key.split(",").map(Number);
+        const own = this.tileOwner(q, r);
+        // Determine which HQ belongs to who by initial mission positions
+        if (this.mission) {
+          const pHQoff = this.mission.player.hq;
+          const aHQoff = this.mission.ai.hq;
+          const pHQax = offsetToAxial(pHQoff.x, pHQoff.y);
+          const aHQax = offsetToAxial(aHQoff.x, aHQoff.y);
+          if (q === pHQax.q && r === pHQax.r) pHQ = own;
+          if (q === aHQax.q && r === aHQax.r) aHQ = own;
+        }
+      }
+    }
+    if (pHQ===TEAM.AI){
+      this.gameOver=true; this.winner=TEAM.AI;
+      this.addLog(`Your HQ was captured — defeat.`, "bad");
+      return;
+    }
+    if (aHQ===TEAM.PLAYER){
+      this.gameOver=true; this.winner=TEAM.PLAYER;
+      this.addLog(`Enemy HQ captured — victory!`, "good");
+      return;
+    }
+  }
+}
+
+/* =========================
+   Renderer (Three.js)
+   ========================= */
+class Renderer3D {
+  constructor(container){
+    this.container = container;
+
+    this.scene = new THREE.Scene();
+    this.scene.fog = new THREE.Fog(0x070b10, 24, 60);
+
+    this.camera = new THREE.PerspectiveCamera(55, 1, 0.1, 200);
+    this.camera.position.set(16, 22, 22);
+
+    this.renderer = new THREE.WebGLRenderer({ antialias:true, alpha:false });
+    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio||1));
+    this.renderer.setSize(1,1);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    container.appendChild(this.renderer.domElement);
+
+    const hemi = new THREE.HemisphereLight(0xcfe6ff, 0x1a2430, 0.9);
+    this.scene.add(hemi);
+
+    const dir = new THREE.DirectionalLight(0xffffff, 1.2);
+    dir.position.set(10, 18, 6);
+    dir.castShadow = false;
+    this.scene.add(dir);
+
+    const ambient = new THREE.AmbientLight(0x203040, 0.35);
+    this.scene.add(ambient);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.screenSpacePanning = true;
+    this.controls.target.set(8,0,8);
+    this.controls.maxPolarAngle = Math.PI*0.48;
+    this.controls.minDistance = 8;
+    this.controls.maxDistance = 62;
+
+    this.raycaster = new THREE.Raycaster();
+    this.mouseNDC = new THREE.Vector2();
+
+    this.tileMeshes = new Map(); // keyQR -> mesh
+    this.tileInfo = new Map(); // keyQR -> {world, topY}
+    this.boardGroup = new THREE.Group();
+    this.scene.add(this.boardGroup);
+
+    this.unitGroup = new THREE.Group();
+    this.scene.add(this.unitGroup);
+
+    this.highlightGroup = new THREE.Group();
+    this.scene.add(this.highlightGroup);
+
+    this.vfxGroup = new THREE.Group();
+    this.scene.add(this.vfxGroup);
+
+    this.unitMeshes = new Map(); // unitId -> mesh
+    this.tileHighlightMeshes = []; // pooled
+    this.attackHighlightMeshes = [];
+
+    this.animations = new Map(); // unitId -> {pathWorld:Vector3[], t, speed, doneCb}
+    this.vfx = []; // {mesh, life}
+
+    this._makeMaterials();
+
+    window.addEventListener("resize", ()=>this.resize());
+    this.resize();
+  }
+
+  _makeMaterials(){
+    this.matTile = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    this.matTileWire = new THREE.MeshBasicMaterial({ color:0x000000, transparent:true, opacity:0.08 });
+    this.matHighlightMove = new THREE.MeshBasicMaterial({ color:0x7db7ff, transparent:true, opacity:0.22, depthWrite:false });
+    this.matHighlightAttack = new THREE.MeshBasicMaterial({ color:0xff5a6a, transparent:true, opacity:0.20, depthWrite:false });
+    this.matHighlightSelect = new THREE.MeshBasicMaterial({ color:0xffffff, transparent:true, opacity:0.12, depthWrite:false });
+  }
+
+  resize(){
+    const w=this.container.clientWidth, h=this.container.clientHeight;
+    this.camera.aspect = w/h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w,h);
+  }
+
+  clearBoard(){
+    this.boardGroup.clear();
+    this.unitGroup.clear();
+    this.highlightGroup.clear();
+    this.vfxGroup.clear();
+    this.unitMeshes.clear();
+    this.tileMeshes = new Map();
+    this.tileInfo = new Map();
+    this.tileHighlightMeshes = [];
+    this.attackHighlightMeshes = [];
+    this.animations.clear();
+    this.vfx = [];
+  }
+
+  // Create hex-shaped geometry (flat-top, 6 sides)
+  createHexGeometry(height = 0.35) {
+    // Use CylinderGeometry with 6 radial segments for hex shape
+    // Rotate 30° so edges align with flat-top hex formula (vertical edges at ±X)
+    const geo = new THREE.CylinderGeometry(HEX_SIZE * 0.96, HEX_SIZE * 0.96, height, 6);
+    geo.rotateY(Math.PI / 6);
+    return geo;
+  }
+
+  // Create hex-shaped flat plane for highlights (use same geometry as tiles for guaranteed alignment)
+  createHexPlaneGeometry() {
+    // Use thin CylinderGeometry with same rotation as tiles - guarantees alignment
+    const geo = new THREE.CylinderGeometry(HEX_SIZE * 0.92, HEX_SIZE * 0.92, 0.02, 6);
+    geo.rotateY(Math.PI / 6); // Same rotation as tiles
+    return geo;
+  }
+
+  buildBoard(state){
+    this.clearBoard();
+
+    // Track bounds for centering
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+
+    // Iterate over hex grid
+    for (const [key, terrain] of state.grid.entries()) {
+      const [q, r] = key.split(",").map(Number);
+      const info = TerrainTypes[terrain] || TerrainTypes.P;
+      const h = info.h;
+      const height = 0.35 + h; // base thickness + terrain raise
+
+      // Create hex tile
+      const tileGeo = this.createHexGeometry(height);
+      const mesh = new THREE.Mesh(tileGeo, this.matTile.clone());
+      mesh.material.color.setHex(info.color);
+
+      // add tiny per-tile color variation
+      const jitter = ((q*97 + r*193) % 13) / 13; // deterministic
+      mesh.material.color.offsetHSL(0, 0, (jitter-0.5)*0.04);
+
+      // Position using hex coordinates
+      const worldPos = hexToWorld(q, r);
+      mesh.position.set(worldPos.x, height/2 - 0.18, worldPos.z);
+      mesh.userData = { kind:"tile", q, r };
+      this.boardGroup.add(mesh);
+
+      // Track bounds
+      minX = Math.min(minX, worldPos.x);
+      maxX = Math.max(maxX, worldPos.x);
+      minZ = Math.min(minZ, worldPos.z);
+      maxZ = Math.max(maxZ, worldPos.z);
+
+      // Optional faint hex outline
+      const edgeGeo = this.createHexGeometry(height);
+      const edge = new THREE.LineSegments(
+        new THREE.EdgesGeometry(edgeGeo),
+        this.matTileWire
+      );
+      edge.position.copy(mesh.position);
+      this.boardGroup.add(edge);
+
+      // Extra decoration for forests/mountains/water/facilities
+      const topY = mesh.position.y + height/2;
+      if (terrain==="F"){
+        const tree = new THREE.Group();
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.06,0.07,0.22,8), new THREE.MeshLambertMaterial({color:0x4a2f17}));
+        trunk.position.set(0, 0.35, 0);
+        const crown = new THREE.Mesh(new THREE.ConeGeometry(0.18,0.36,10), new THREE.MeshLambertMaterial({color:0x1c3f24}));
+        crown.position.set(0, 0.55, 0);
+        tree.add(trunk,crown);
+        const offset = ((q+r)%2 ? 0.12 : -0.12);
+        tree.position.set(worldPos.x + offset, topY - 0.05, worldPos.z + offset);
+        tree.scale.setScalar(0.9);
+        this.boardGroup.add(tree);
+      } else if (terrain==="M"){
+        const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22,0), new THREE.MeshLambertMaterial({color:0x5a6068}));
+        rock.position.set(worldPos.x + 0.08, topY - 0.06, worldPos.z - 0.05);
+        rock.rotation.set(0.2, (q*0.7+r*0.9)%Math.PI, 0.15);
+        this.boardGroup.add(rock);
+      } else if (terrain==="W"){
+        mesh.material = new THREE.MeshLambertMaterial({color:0x123a5c, transparent:true, opacity:0.9});
+        // add "surface" plane (hex-shaped)
+        const surfGeo = this.createHexPlaneGeometry();
+        const surf = new THREE.Mesh(surfGeo, new THREE.MeshBasicMaterial({color:0x1c5a86, transparent:true, opacity:0.35}));
+        surf.rotation.x = -Math.PI/2;
+        surf.position.set(worldPos.x, topY - 0.02, worldPos.z);
+        this.boardGroup.add(surf);
+      } else if (terrain==="B" || terrain==="X" || terrain==="H"){
+        const b = new THREE.Mesh(new THREE.CylinderGeometry(0.26,0.26,0.16,18), new THREE.MeshLambertMaterial({color: terrain==="H" ? 0x6a4a80 : (terrain==="X"?0x2f7d86:0x2f7a56)}));
+        b.position.set(worldPos.x, topY + 0.02, worldPos.z);
+        this.boardGroup.add(b);
+        const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.32,0.32,0.05,18), new THREE.MeshLambertMaterial({color:0x0d141e}));
+        pad.position.set(worldPos.x, topY - 0.02, worldPos.z);
+        this.boardGroup.add(pad);
+      }
+
+      this.tileMeshes.set(key, mesh);
+      this.tileInfo.set(key, { world: new THREE.Vector3(worldPos.x, topY, worldPos.z), topY });
+    }
+
+    // Center board based on hex bounds
+    const centerX = (minX + maxX) / 2;
+    const centerZ = (minZ + maxZ) / 2;
+    this.boardGroup.position.set(-centerX, 0, -centerZ);
+    this.unitGroup.position.copy(this.boardGroup.position);
+    this.highlightGroup.position.copy(this.boardGroup.position);
+    this.vfxGroup.position.copy(this.boardGroup.position);
+
+    // Ground backdrop
+    const groundSize = Math.max(maxX - minX, maxZ - minZ) + 30;
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(groundSize, groundSize),
+      new THREE.MeshLambertMaterial({ color:0x070b10 })
+    );
+    ground.rotation.x = -Math.PI/2;
+    ground.position.set(0, -0.7, 0);
+    this.scene.add(ground);
+  }
+
+  worldPosForTile(state, q, r){
+    const key = keyQR(q, r);
+    const info = this.tileInfo.get(key);
+    const topY = info ? info.topY : 0.2;
+    const worldPos = hexToWorld(q, r);
+    return new THREE.Vector3(worldPos.x, topY + 0.10, worldPos.z);
+  }
+
+  makeUnitMesh(unit){
+    const type=UnitTypes[unit.type];
+    const teamColor = TEAM_COLOR[unit.team];
+
+    const g = new THREE.Group();
+
+    // base shadow pad
+    const pad = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.30,0.30,0.04,18),
+      new THREE.MeshBasicMaterial({color:0x000000, transparent:true, opacity:0.22})
+    );
+    pad.position.y = 0.02;
+    g.add(pad);
+
+    // body variations
+    const accent = new THREE.MeshLambertMaterial({color:teamColor});
+    const metal = new THREE.MeshLambertMaterial({color:0x9aa7b7});
+    const dark = new THREE.MeshLambertMaterial({color:0x2c3642});
+    const olive = new THREE.MeshLambertMaterial({color: unit.team===TEAM.PLAYER?0x284b6b:0x5a2b2f});
+
+    const badge = new THREE.Mesh(new THREE.BoxGeometry(0.12,0.06,0.12), accent);
+    badge.position.set(0.0, 0.24, 0.18);
+    g.add(badge);
+
+    if (unit.type==="INF"){
+      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.11,0.16,6,10), olive);
+      torso.position.y=0.20;
+      g.add(torso);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.07,12,10), metal);
+      head.position.set(0,0.32,0);
+      g.add(head);
+      const rifle = new THREE.Mesh(new THREE.BoxGeometry(0.22,0.03,0.03), dark);
+      rifle.position.set(0.08,0.22,0.10);
+      rifle.rotation.y = 0.4;
+      g.add(rifle);
+    } else if (unit.type==="RECON"){
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(0.50,0.14,0.34), olive);
+      hull.position.y=0.18;
+      g.add(hull);
+      const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.12,0.12,0.08,12), metal);
+      turret.position.set(0.10,0.26,0);
+      g.add(turret);
+      const gun = new THREE.Mesh(new THREE.CylinderGeometry(0.03,0.03,0.30,10), dark);
+      gun.rotation.z = Math.PI/2;
+      gun.position.set(0.26,0.26,0);
+      g.add(gun);
+      // wheels
+      for (const sx of [-0.18,0.18]){
+        for (const sz of [-0.14,0.14]){
+          const w = new THREE.Mesh(new THREE.CylinderGeometry(0.07,0.07,0.06,10), dark);
+          w.rotation.x = Math.PI/2;
+          w.position.set(sx,0.10,sz);
+          g.add(w);
+        }
+      }
+    } else if (unit.type==="TANK" || unit.type==="HEAVY"){
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(0.56,0.16,0.38), olive);
+      hull.position.y=0.20;
+      g.add(hull);
+      const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.16,0.18,0.10,14), metal);
+      turret.position.set(0.04,0.30,0);
+      g.add(turret);
+      const gunLen = unit.type==="HEAVY" ? 0.42 : 0.34;
+      const gun = new THREE.Mesh(new THREE.CylinderGeometry(0.04,0.04,gunLen,12), dark);
+      gun.rotation.z = Math.PI/2;
+      gun.position.set(0.30,0.30,0);
+      g.add(gun);
+      // treads
+      const tread = new THREE.Mesh(new THREE.BoxGeometry(0.60,0.10,0.12), dark);
+      tread.position.set(0,0.13,0.20);
+      g.add(tread);
+      const tread2 = tread.clone();
+      tread2.position.set(0,0.13,-0.20);
+      g.add(tread2);
+    } else if (unit.type==="ARTY"){
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(0.52,0.14,0.34), olive);
+      hull.position.y=0.18;
+      g.add(hull);
+      const platform = new THREE.Mesh(new THREE.BoxGeometry(0.36,0.08,0.24), metal);
+      platform.position.set(-0.06,0.26,0);
+      g.add(platform);
+      const cannon = new THREE.Mesh(new THREE.CylinderGeometry(0.04,0.04,0.46,12), dark);
+      cannon.rotation.z = Math.PI/2;
+      cannon.position.set(0.18,0.28,0);
+      g.add(cannon);
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.10,0.08,0.08), dark);
+      leg.position.set(-0.22,0.16,0);
+      g.add(leg);
+    } else if (unit.type==="AA"){
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(0.52,0.14,0.34), olive);
+      hull.position.y=0.18;
+      g.add(hull);
+      const mount = new THREE.Mesh(new THREE.CylinderGeometry(0.14,0.14,0.10,12), metal);
+      mount.position.set(0.04,0.28,0);
+      g.add(mount);
+      const barrel1 = new THREE.Mesh(new THREE.CylinderGeometry(0.03,0.03,0.28,10), dark);
+      barrel1.rotation.z=Math.PI/2;
+      barrel1.position.set(0.24,0.30,0.04);
+      g.add(barrel1);
+      const barrel2 = barrel1.clone();
+      barrel2.position.z=-0.04;
+      g.add(barrel2);
+    }
+
+    // HP ring (updated later)
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.34, 0.03, 8, 24),
+      new THREE.MeshBasicMaterial({color:teamColor})
+    );
+    ring.rotation.x = Math.PI/2;
+    ring.position.y = 0.03;
+    g.add(ring);
+
+    g.userData = { kind:"unit", unitId: unit.id };
+    return g;
+  }
+
+  syncUnits(state){
+    // remove dead
+    for (const [id,mesh] of this.unitMeshes.entries()){
+      const u = state.units.find(x=>x.id===id && x.hp>0);
+      if (!u){
+        this.unitGroup.remove(mesh);
+        this.unitMeshes.delete(id);
+      }
+    }
+    // add/update
+    for (const u of state.units){
+      if (u.hp<=0) continue;
+      let mesh = this.unitMeshes.get(u.id);
+      if (!mesh){
+        mesh = this.makeUnitMesh(u);
+        this.unitMeshes.set(u.id, mesh);
+        this.unitGroup.add(mesh);
+      }
+      // position
+      if (!this.animations.has(u.id)){
+        const p = this.worldPosForTile(state, u.q, u.r);
+        mesh.position.set(p.x, p.y + 0.02, p.z);
+      }
+      // spent tint - store original colors on first sync, restore before applying tint
+      mesh.traverse(obj=>{
+        if (obj.isMesh && obj.material && obj.material.isMaterial){
+          // Store original color if not stored yet
+          if (!obj.userData.originalColor){
+            obj.userData.originalColor = obj.material.color.clone();
+          }
+          // Always restore to original first
+          obj.material.color.copy(obj.userData.originalColor);
+          // Then apply spent darkening if needed
+          if (u.spent){
+            obj.material.color.offsetHSL(0, -0.15, -0.20);
+          }
+        }
+      });
+      // rotate slightly by team
+      mesh.rotation.y = (u.team===TEAM.PLAYER)?0.15:-0.15;
+      // HP ring scale
+      const hpScale = 0.65 + (u.hp/10)*0.55;
+      const ring = mesh.children.find(c=>c.geometry && c.geometry.type==="TorusGeometry");
+      if (ring) ring.scale.setScalar(hpScale);
+      // small vertical offset for clarity
+      mesh.position.y += 0.02;
+    }
+
+    // facility ownership rings - iterate over grid Map
+    for (const [key, terrain] of state.grid.entries()) {
+      if (!TerrainTypes[terrain]?.capturable) continue;
+      const tileMesh = this.tileMeshes.get(key);
+      if (!tileMesh) continue;
+      const [q, r] = key.split(",").map(Number);
+      const own = state.tileOwner(q, r);
+      tileMesh.material.emissive = new THREE.Color(0x000000);
+      if (own===TEAM.PLAYER) tileMesh.material.emissive.setHex(0x0b2a44);
+      if (own===TEAM.AI) tileMesh.material.emissive.setHex(0x3a0f16);
+    }
+  }
+
+  clearHighlights(){
+    this.highlightGroup.clear();
+    this.tileHighlightMeshes.length=0;
+    this.attackHighlightMeshes.length=0;
+  }
+
+  highlightTiles(state, tiles, kind="move"){
+    const mat = kind==="move" ? this.matHighlightMove : (kind==="attack" ? this.matHighlightAttack : this.matHighlightSelect);
+    for (const t of tiles){
+      const key = keyQR(t.q, t.r);
+      const info = this.tileInfo.get(key);
+      if (!info) continue;
+      const topY = info.topY;
+      const worldPos = hexToWorld(t.q, t.r);
+      // Use hex-shaped highlight (CylinderGeometry already oriented correctly)
+      const h = new THREE.Mesh(this.createHexPlaneGeometry(), mat);
+      h.position.set(worldPos.x, topY + 0.02, worldPos.z);
+      h.userData = { kind:"hl", q:t.q, r:t.r, hlKind:kind };
+      this.highlightGroup.add(h);
+    }
+  }
+
+  centerOnTile(state, q, r, immediate=false){
+    const p = this.worldPosForTile(state, q, r);
+    // Add board offset to get actual world position
+    p.add(this.boardGroup.position);
+    // OrbitControls target is in world coords; move target smoothly
+    if (immediate) {
+      this.controls.target.copy(p);
+    } else {
+      this.controls.target.lerp(p, 0.35);
+    }
+  }
+
+  focusOnPlayerStart(state){
+    if (!state.mission) return;
+    // Get player and enemy HQ positions
+    const playerHQOff = state.mission.player.hq;
+    const enemyHQOff = state.mission.ai.hq;
+    const playerHQ = offsetToAxial(playerHQOff.x, playerHQOff.y);
+    const enemyHQ = offsetToAxial(enemyHQOff.x, enemyHQOff.y);
+
+    const playerPos = this.worldPosForTile(state, playerHQ.q, playerHQ.r);
+    playerPos.add(this.boardGroup.position);
+    const enemyPos = this.worldPosForTile(state, enemyHQ.q, enemyHQ.r);
+    enemyPos.add(this.boardGroup.position);
+
+    // Calculate direction from player to enemy
+    const dx = enemyPos.x - playerPos.x;
+    const dz = enemyPos.z - playerPos.z;
+    const dist = Math.sqrt(dx * dx + dz * dz);
+    const dirX = dx / dist;
+    const dirZ = dz / dist;
+
+    // Focus point: weighted towards player (30% from player towards enemy)
+    const focusX = playerPos.x + dirX * dist * 0.3;
+    const focusZ = playerPos.z + dirZ * dist * 0.3;
+
+    // Position camera behind the focus point
+    const camDist = 16;
+    const camHeight = 18;
+    this.camera.position.set(
+      focusX - dirX * camDist,
+      camHeight,
+      focusZ - dirZ * camDist
+    );
+
+    // Look at the focus point
+    this.controls.target.set(focusX, 0, focusZ);
+  }
+
+  spawnExplosion(worldPos, color=0xffd166){
+    const group = new THREE.Group();
+    // core flash
+    const core = new THREE.Mesh(
+      new THREE.SphereGeometry(0.12, 10, 8),
+      new THREE.MeshBasicMaterial({color, transparent:true, opacity:0.9})
+    );
+    group.add(core);
+    // particles
+    const parts = [];
+    for (let i=0;i<10;i++){
+      const p = new THREE.Mesh(
+        new THREE.SphereGeometry(0.05, 8, 6),
+        new THREE.MeshBasicMaterial({color, transparent:true, opacity:0.8})
+      );
+      p.userData.vel = new THREE.Vector3(
+        (Math.random()-0.5)*1.5,
+        (Math.random())*1.6,
+        (Math.random()-0.5)*1.5
+      );
+      p.position.set((Math.random()-0.5)*0.1, 0.05+(Math.random()*0.15), (Math.random()-0.5)*0.1);
+      parts.push(p);
+      group.add(p);
+    }
+    group.position.copy(worldPos);
+    this.vfxGroup.add(group);
+    this.vfx.push({mesh:group, life:VFX_LIFETIME, parts, core});
+  }
+
+  animateMove(unitId, pathTiles, state, doneCb){
+    const pathWorld = [];
+    // include start current position in path for smoothness
+    const u = state.units.find(x=>x.id===unitId);
+    if (!u) { doneCb?.(); return; }
+    const start = this.worldPosForTile(state, u.q, u.r);
+    pathWorld.push(start.clone());
+    for (const t of pathTiles){
+      pathWorld.push(this.worldPosForTile(state, t.q, t.r));
+    }
+    this.animations.set(unitId, {
+      pathWorld,
+      t:0,
+      speed: 2.8, // tiles per second
+      doneCb
+    });
+  }
+
+  screenToRay(x,y){
+    const rect=this.renderer.domElement.getBoundingClientRect();
+    this.mouseNDC.x = ((x-rect.left)/rect.width)*2-1;
+    this.mouseNDC.y = -(((y-rect.top)/rect.height)*2-1);
+    this.raycaster.setFromCamera(this.mouseNDC, this.camera);
+  }
+
+  pick(state, clientX, clientY){
+    this.screenToRay(clientX, clientY);
+    // Intersect units first (so clicking unit selects it)
+    const unitMeshes = Array.from(this.unitMeshes.values());
+    const hitsU = this.raycaster.intersectObjects(unitMeshes, true);
+    if (hitsU.length){
+      const obj = hitsU[0].object;
+      let p=obj;
+      while(p && !p.userData?.unitId) p=p.parent;
+      if (p?.userData?.unitId){
+        const id=p.userData.unitId;
+        const u = state.units.find(x=>x.id===id && x.hp>0);
+        if (u) return { kind:"unit", unit:u };
+      }
+    }
+    // Intersect tiles - iterate over tileMeshes Map
+    const tilesFlat = Array.from(this.tileMeshes.values());
+    const hitsT = this.raycaster.intersectObjects(tilesFlat, false);
+    if (hitsT.length){
+      const h=hitsT[0].object;
+      return { kind:"tile", q:h.userData.q, r:h.userData.r };
+    }
+    return null;
+  }
+
+  update(dt){
+    this.controls.update();
+
+    // movement animations
+    for (const [id,anim] of this.animations.entries()){
+      const mesh=this.unitMeshes.get(id);
+      if (!mesh){ this.animations.delete(id); continue; }
+      anim.t += dt * anim.speed;
+      const idx = Math.floor(anim.t);
+      const frac = anim.t - idx;
+      const path=anim.pathWorld;
+      if (idx >= path.length-1){
+        mesh.position.copy(path[path.length-1]);
+        this.animations.delete(id);
+        anim.doneCb?.();
+        continue;
+      }
+      const a=path[idx], b=path[idx+1];
+      mesh.position.set(lerp(a.x,b.x,frac), lerp(a.y,b.y,frac), lerp(a.z,b.z,frac));
+      // face direction
+      const dir = new THREE.Vector3().subVectors(b,a);
+      const ang = Math.atan2(dir.x, dir.z);
+      mesh.rotation.y = ang;
+    }
+
+    // vfx
+    for (let i=this.vfx.length-1;i>=0;i--){
+      const v=this.vfx[i];
+      v.life -= dt;
+      const t = clamp(1 - v.life/VFX_LIFETIME, 0,1);
+      if (v.core) v.core.scale.setScalar(1 + t*2.2);
+      if (v.core) v.core.material.opacity = 0.9*(1-t);
+      if (v.parts){
+        for (const p of v.parts){
+          p.position.addScaledVector(p.userData.vel, dt);
+          p.material.opacity = 0.8*(1-t);
+          p.scale.setScalar(1 - t*0.4);
+        }
+      }
+      if (v.life<=0){
+        // Properly dispose THREE.js resources to prevent GPU memory leaks
+        v.mesh.traverse(child => {
+          if (child.geometry) child.geometry.dispose();
+          if (child.material) child.material.dispose();
+        });
+        this.vfxGroup.remove(v.mesh);
+        this.vfx.splice(i,1);
+      }
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  }
+}
+
+/* =========================
+   UI Overlay + Input Controller
+   ========================= */
+class UI {
+  constructor(){
+    // front
+    this.front = getEl("front");
+    this.missionsEl = getEl("missions");
+    this.progressText = getEl("progressText");
+    this.btnResetProgress = getEl("btnResetProgress");
+    this.btnRulesFront = getEl("btnRulesFront");
+
+    // hud
+    this.turnNum = getEl("turnNum");
+    this.turnSide = getEl("turnSide");
+    this.fundsText = getEl("fundsText");
+
+    this.btnMissionSelect = getEl("btnMissionSelect");
+    this.btnRestart = getEl("btnRestart");
+    this.btnRules = getEl("btnRules");
+    this.btnUndo = getEl("btnUndo");
+    this.btnEndTurn = getEl("btnEndTurn");
+
+    this.selectedPanel = getEl("selectedPanel");
+    this.selNone = getEl("selNone");
+    this.selContent = getEl("selContent");
+    this.selName = getEl("selName");
+    this.selSub = getEl("selSub");
+    this.selTeamTag = getEl("selTeamTag");
+    this.selReadyTag = getEl("selReadyTag");
+    this.selStats = getEl("selStats");
+    this.contextLine = getEl("contextLine");
+    this.damagePreview = getEl("damagePreview");
+    this.dmgOut = getEl("dmgOut");
+    this.dmgIn = getEl("dmgIn");
+
+    this.btnCenter = getEl("btnCenter");
+    this.btnWait = getEl("btnWait");
+    this.btnProduce = getEl("btnProduce");
+
+    this.produceMenu = getEl("produceMenu");
+    this.produceButtons = getEl("produceButtons");
+
+    this.logEl = getEl("log");
+    this.objectiveText = getEl("objectiveText");
+
+    this.tooltip = getEl("tooltip");
+
+    // modal
+    this.modalBackdrop = getEl("modalBackdrop");
+    this.modalTitle = getEl("modalTitle");
+    this.modalContent = getEl("modalContent");
+    this.btnCloseModal = getEl("btnCloseModal");
+
+    this._bindModal();
+  }
+
+  _bindModal(){
+    this.btnCloseModal.addEventListener("click", ()=>this.hideModal());
+    this.modalBackdrop.addEventListener("click", (e)=>{
+      if (e.target===this.modalBackdrop) this.hideModal();
+    });
+  }
+
+  showModal(title, html){
+    this.modalTitle.textContent = title;
+    this.modalContent.innerHTML = html;
+    this.modalBackdrop.style.display = "flex";
+  }
+  hideModal(){
+    this.modalBackdrop.style.display = "none";
+  }
+
+  showTooltip(x,y, html){
+    this.tooltip.style.display="block";
+    this.tooltip.style.left = `${x}px`;
+    this.tooltip.style.top = `${y}px`;
+    this.tooltip.innerHTML = html;
+  }
+  hideTooltip(){
+    this.tooltip.style.display="none";
+  }
+
+  renderFront(progress, onStartMission, onContinueAutosave, hasAutosave){
+    this.progressText.textContent =
+      `Unlocked: Mission ${progress.unlocked} / ${Missions.length}. Completed: ${progress.completed.length}.`;
+
+    this.missionsEl.innerHTML = "";
+
+    for (const m of Missions){
+      const locked = m.id > progress.unlocked;
+      const completed = progress.completed.includes(m.id);
+      const card = document.createElement("div");
+      card.className = "mCard";
+      card.innerHTML = `
+        <div class="mTop">
+          <div>
+            <div class="mName">${htmlEscape(m.name)}</div>
+            <div class="mMeta">${htmlEscape(m.desc)}</div>
+          </div>
+          <div class="mTags">
+            ${completed?`<span class="tag good">Completed</span>`:""}
+            ${locked?`<span class="tag bad">Locked</span>`:`<span class="tag">Unlocked</span>`}
+            ${m.id===Missions.length?`<span class="tag warn">Finale</span>`:""}
+          </div>
+        </div>
+        <div class="grid2">
+          <div class="kv"><span class="k">Starting funds</span><span>${formatFunds(m.funds.player)}</span></div>
+          <div class="kv"><span class="k">AI funds</span><span>${formatFunds(m.funds.ai)}</span></div>
+          <div class="kv"><span class="k">AI aggression</span><span>${m.aiParams.aggression.toFixed(2)}</span></div>
+          <div class="kv"><span class="k">Production focus</span><span>${m.aiParams.prodFocus.toFixed(2)}</span></div>
+        </div>
+        <div class="mBtns">
+          <button class="btn small good" ${locked?"disabled":""} data-action="start" data-id="${m.id}">Play</button>
+          <button class="btn small" data-action="rules" data-id="${m.id}">Details</button>
+          ${hasAutosave? `<button class="btn small" data-action="continue" data-id="${m.id}">Continue Autosave</button>` : ``}
+        </div>
+      `;
+      card.querySelectorAll("button").forEach(btn=>{
+        btn.addEventListener("click", ()=>{
+          const action = btn.dataset.action;
+          const id = Number(btn.dataset.id);
+          if (action==="start") onStartMission(id);
+          if (action==="continue") onContinueAutosave();
+          if (action==="rules") {
+            const mm = Missions.find(x=>x.id===id);
+            this.showModal("Mission details", `
+              <div><b>${htmlEscape(mm.name)}</b></div>
+              <div class="muted" style="margin-top:6px">${htmlEscape(mm.desc)}</div>
+              <div class="divider"></div>
+              <div><b>Objective</b></div>
+              <div class="muted" style="margin-top:6px">${htmlEscape(mm.objective)}</div>
+              <div class="warnBox">
+                This campaign is original and only <i>inspired</i> by classic 1995-era turn-based tactics rules.
+              </div>
+            `);
+          }
+        });
+      });
+      this.missionsEl.appendChild(card);
+    }
+  }
+
+  setFrontVisible(v){
+    this.front.style.display = v ? "flex" : "none";
+  }
+
+  renderHUD(state, selection, canUndo){
+    this.turnNum.textContent = String(state.turn);
+    this.turnSide.textContent = TEAM_NAME[state.side];
+    this.turnSide.style.color = state.side===TEAM.PLAYER ? "#bfe0ff" : "#ffd0d6";
+    this.fundsText.textContent = formatFunds(state.funds[state.side]);
+    this.objectiveText.textContent = state.objective;
+
+    this.btnUndo.disabled = !canUndo || state.gameOver;
+    this.btnEndTurn.disabled = state.side!==TEAM.PLAYER || state.gameOver;
+
+    this.renderSelected(state, selection);
+    this.renderLog(state);
+  }
+
+  renderLog(state){
+    const items = state.log.slice(-12);
+    this.logEl.innerHTML = items.map(it=>{
+      const tone = it.tone==="good" ? "style='color:#bdf3d0'" : (it.tone==="bad" ? "style='color:#ffd0d6'":"");
+      return `<div class="logItem"><span class="t">${it.stamp}</span> — <span class="b" ${tone}>${escapeHtml(it.text)}</span></div>`;
+    }).join("");
+    this.logEl.scrollTop = this.logEl.scrollHeight;
+  }
+
+  renderSelected(state, selection){
+    const sel = selection?.kind ? selection : null;
+    if (!sel){
+      this.selNone.style.display="block";
+      this.selContent.style.display="none";
+      return;
+    }
+
+    this.selNone.style.display="none";
+    this.selContent.style.display="block";
+
+    this.damagePreview.style.display = "none";
+    this.produceMenu.style.display = "none";
+    this.btnProduce.style.display = "none";
+
+    if (sel.kind==="unit"){
+      const u=sel.unit;
+      const ut=UnitTypes[u.type];
+      this.selName.textContent = `${ut.full} #${u.id}`;
+      this.selSub.textContent = `(${u.q},${u.r}) • ${ut.direct?`Direct ${ut.minR}-${ut.maxR}`:`Indirect ${ut.minR}-${ut.maxR}`} • Move ${ut.move} • ${ut.moveType.toUpperCase()}`;
+      this.selTeamTag.textContent = TEAM_NAME[u.team];
+      this.selTeamTag.style.borderColor = u.team===TEAM.PLAYER ? "rgba(125,183,255,.35)" : "rgba(255,90,106,.35)";
+      this.selTeamTag.style.background = u.team===TEAM.PLAYER ? "rgba(125,183,255,.08)" : "rgba(255,90,106,.08)";
+      this.selTeamTag.style.color = u.team===TEAM.PLAYER ? "#cfe6ff" : "#ffd0d6";
+
+      this.selReadyTag.textContent = u.spent ? "Spent" : "Ready";
+      this.selReadyTag.className = `tag ${u.spent?"bad":"good"}`;
+
+      const terr = TerrainTypes[state.tAt(u.q,u.r)];
+      const owner = state.tileIsCapturable(u.q,u.r) ? state.tileOwner(u.q,u.r) : null;
+      const kind = state.tileKind(u.q,u.r);
+
+      const capK=keyQR(u.q,u.r);
+      const cap = state.capture.get(capK);
+
+      const rows = [
+        ["HP", `${u.hp}/10`],
+        ["Armor", UnitTypes[u.type].armor],
+        ["Terrain", `${terr.name} (Def +${terr.def})`],
+        ["Cost", formatFunds(ut.cost)],
+        ["Capture", ut.canCapture ? "Yes" : "No"],
+        ["On", kind ? (owner===null?"Neutral":TEAM_NAME[owner]) : "—"],
+      ];
+
+      this.selStats.innerHTML = rows.map(([k,v])=>`<div class="stat"><span class="muted">${k}</span><span>${v}</span></div>`).join("");
+
+      if (kind && cap && cap.team!==null && (owner===null || owner!==cap.team)){
+        this.contextLine.textContent = `Capture in progress: ${TEAM_NAME[cap.team]} CP ${cap.cp}/10`;
+      } else if (kind && owner!==null){
+        this.contextLine.textContent = `Facility: ${kind.toUpperCase()} owned by ${TEAM_NAME[owner]}`;
+      } else if (kind){
+        this.contextLine.textContent = `Facility: ${kind.toUpperCase()} (Neutral)`;
+      } else {
+        this.contextLine.textContent = `Tile: ${terr.name}`;
+      }
+
+    } else if (sel.kind==="tile"){
+      const t=TerrainTypes[state.tAt(sel.q,sel.r)];
+      const owner = state.tileIsCapturable(sel.q,sel.r) ? state.tileOwner(sel.q,sel.r) : null;
+      const kind = state.tileKind(sel.q,sel.r);
+      this.selName.textContent = `${t.name}`;
+      this.selSub.textContent = `(${sel.q},${sel.r}) • Defense +${t.def}`;
+      this.selTeamTag.textContent = kind ? (owner===null?"Neutral":TEAM_NAME[owner]) : "—";
+      this.selTeamTag.className = `tag ${owner===TEAM.PLAYER?"good":(owner===TEAM.AI?"bad":"")}`;
+      this.selReadyTag.textContent = kind ? kind.toUpperCase() : "Tile";
+      this.selReadyTag.className = `tag`;
+
+      const capK=keyQR(sel.q,sel.r);
+      const cap = state.capture.get(capK);
+
+      const rows = [
+        ["Defense", `+${t.def}`],
+        ["Capturable", t.capturable?"Yes":"No"],
+        ["Income", t.income?`+${t.income}/turn`:"—"],
+        ["Owner", owner===null?"Neutral":TEAM_NAME[owner]],
+        ["Kind", kind?kind.toUpperCase():"—"],
+        ["Occupied", state.unitAt(sel.q,sel.r) ? "Yes":"No"],
+      ];
+      this.selStats.innerHTML = rows.map(([k,v])=>`<div class="stat"><span class="muted">${k}</span><span>${v}</span></div>`).join("");
+
+      if (cap && cap.team!==null && (owner===null || owner!==cap.team)){
+        this.contextLine.textContent = `Capture in progress: ${TEAM_NAME[cap.team]} CP ${cap.cp}/10`;
+      } else {
+        this.contextLine.textContent = kind ? `Facility: ${kind.toUpperCase()}` : `Tile: ${t.name}`;
+      }
+
+      // Factory produce button will be toggled by controller depending on turn/ownership
+    }
+  }
+
+  setDamagePreview(outDmg, inDmg){
+    this.damagePreview.style.display="block";
+    this.dmgOut.textContent = `Deal ${outDmg}`;
+    this.dmgIn.textContent = `Take ${inDmg}`;
+  }
+  clearDamagePreview(){
+    this.damagePreview.style.display="none";
+  }
+}
+
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c=>({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;" }[c]));
+}
+
+/* =========================
+   AI Controller
+   ========================= */
+class AIController {
+  constructor(state){
+    this.state = state;
+  }
+
+  async takeTurn(renderer, ui, controller){
+    const state=this.state;
+    if (state.gameOver) return;
+    const params = state.mission.aiParams;
+
+    // Production step (simple): build at factories if possible
+    this.tryProduction(params);
+
+    // For each AI unit, choose best action
+    const aiUnits = state.unitsOf(TEAM.AI).filter(u=>!u.spent);
+    // act in value order (high to low) to keep artillery/tanks meaningful
+    aiUnits.sort((a,b)=>(UnitTypes[b.type].value-UnitTypes[a.type].value));
+
+    for (const u of aiUnits){
+      if (state.gameOver) {
+        // Update UI immediately when game ends mid-turn
+        ui.renderHUD(state, controller.selection, controller.canUndo());
+        break;
+      }
+      if (u.spent || u.hp<=0) continue;
+
+      const best = this.findBestActionForUnit(u, params);
+      if (!best) { u.spent=true; continue; }
+
+      // execute move animation + attack with slight delays
+      if (best.movePath && best.movePath.length){
+        await controller.execMove(u, best.to, best.movePath, true);
+      } else {
+        // keep
+      }
+
+      if (best.attackTargetId){
+        const target = state.units.find(x=>x.id===best.attackTargetId && x.hp>0);
+        if (target){
+          controller.execAttack(u, target, true);
+          renderer.spawnExplosion(renderer.worldPosForTile(state, target.q, target.r), 0xffd166);
+        }
+      } else {
+        // capture if standing on capturable
+        state.applyCaptureIfAny(u);
+      }
+      u.spent = true;
+
+      saveAutosave(state.toSave());
+      ui.renderHUD(state, controller.selection, controller.canUndo());
+      renderer.syncUnits(state);
+
+      await controller.delay(180);
+    }
+
+    // End AI turn
+    state.endTurn();
+    saveAutosave(state.toSave());
+    ui.renderHUD(state, controller.selection, controller.canUndo());
+    renderer.syncUnits(state);
+  }
+
+  tryProduction(params){
+    const state=this.state;
+    const team=TEAM.AI;
+    // list AI factories not occupied - iterate over grid Map
+    const factories=[];
+    for (const [key, terrain] of state.grid.entries()) {
+      const coords = parseKeyQR(key);
+      if (!coords) continue;
+      const { q, r } = coords;
+      if (state.tileKind(q, r)!=="factory") continue;
+      if (state.tileOwner(q, r)!==team) continue;
+      if (state.unitAt(q, r)) continue;
+      factories.push({q, r});
+    }
+    if (!factories.length) return;
+
+    // If low infantry, build infantry for capture
+    const aiUnits = state.unitsOf(team);
+    const infCount = aiUnits.filter(u=>u.type==="INF").length;
+    const wantInf = infCount < Math.max(MIN_INFANTRY_COUNT, Math.floor(state.turn/2)+1);
+
+    // Build up to N units per turn depending on funds
+    let builds = 0;
+    for (const f of factories){
+      if (builds>=2) break;
+      if (state.funds[team] < 1000) break;
+
+      // choose unit by simple needs
+      let choice = null;
+
+      if (wantInf && state.funds[team]>=UnitTypes.INF.cost) choice="INF";
+      else {
+        // prefer artillery if none; else tanks/heavy
+        const artyCount = aiUnits.filter(u=>u.type==="ARTY").length;
+        // Fixed bug: removed dead Math.random()*0 code
+        if (artyCount < 2 && state.funds[team]>=UnitTypes.ARTY.cost && params.prodFocus>0.55) choice="ARTY";
+        else if (state.turn>=3 && state.funds[team]>=UnitTypes.HEAVY.cost && params.prodFocus>0.8) choice="HEAVY";
+        else if (state.funds[team]>=UnitTypes.TANK.cost) choice="TANK";
+        else if (state.funds[team]>=UnitTypes.AA.cost) choice="AA";
+        else if (state.funds[team]>=UnitTypes.RECON.cost) choice="RECON";
+        else choice="INF";
+      }
+
+      if (!choice) continue;
+      const cost = UnitTypes[choice].cost;
+      if (state.funds[team] < cost) continue;
+      state.funds[team] -= cost;
+      const nu = state.addUnit(choice, team, f.q, f.r, true);
+      state.addLog(`AI produced ${UnitTypes[choice].name}#${nu.id} at (${f.q},${f.r}).`, "info");
+      builds++;
+    }
+  }
+
+  findBestActionForUnit(unit, params){
+    const state=this.state;
+    const reach = state.computeReachable(unit);
+    const ut=UnitTypes[unit.type];
+
+    // Sample destinations by heuristic to control branching
+    const candidates = reach.tiles
+      .map(t=>({ ...t, score:this.destHeuristic(unit, t) }))
+      .sort((a,b)=>b.score-a.score)
+      .slice(0, params.sample || 24);
+
+    // Always include staying
+    if (!candidates.some(c=>c.q===unit.q && c.r===unit.r)){
+      candidates.push({q:unit.q, r:unit.r, cost:0, score:0});
+    }
+
+    let best=null;
+
+    for (const to of candidates){
+      // can't end on occupied unless it's current tile
+      if (!(to.q===unit.q && to.r===unit.r) && state.unitAt(to.q, to.r)) continue;
+
+      // attacks from this position
+      const enemies = state.enemyOf(TEAM.AI);
+      let attacked=false;
+      for (const e of enemies){
+        if (!state.canAttack(unit, e, to)) continue;
+        const out = state.computeDamage(unit,e,to);
+        const counter = ut.direct ? state.computeCounterDamage(unit,e,to) : 0;
+        const val = this.attackScore(unit,e,out,counter,params);
+        if (!best || val>best.score){
+          const path = state.reconstructPath(reach.prev, {q:unit.q, r:unit.r}, {q:to.q, r:to.r});
+          best = { score:val, to:{q:to.q, r:to.r}, movePath:path, attackTargetId:e.id };
+        }
+        attacked=true;
+      }
+
+      // If no good attacks, consider capture/positioning
+      const posScore = this.positionalScore(unit, to, params);
+      if (!best || posScore>best.score){
+        const path = state.reconstructPath(reach.prev, {q:unit.q, r:unit.r}, {q:to.q, r:to.r});
+        best = { score:posScore, to:{q:to.q, r:to.r}, movePath:path, attackTargetId:null };
+      }
+    }
+
+    // If best is a "move to occupied tile" due to staying logic, fix
+    if (best && best.to && state.unitAt(best.to.q, best.to.r) && !(best.to.q===unit.q && best.to.r===unit.r)){
+      return null;
+    }
+    return best;
+  }
+
+  destHeuristic(unit, tile){
+    const state=this.state;
+    // Pressure player HQ / nearby bases; avoid water/mountain if slow.
+    // Convert HQ offset coords to axial
+    const pHQoff = state.mission.player.hq;
+    const pHQ = offsetToAxial(pHQoff.x, pHQoff.y);
+    const dHQ = hexDistance(tile, pHQ);
+    const terr = TerrainTypes[state.tAt(tile.q, tile.r)]?.def ?? 0;
+
+    // if can capture, prioritize nearest neutral/enemy base/factory/hq
+    let capBonus=0;
+    if (UnitTypes[unit.type].canCapture){
+      let best=999;
+      for (const [key, terrain] of state.grid.entries()) {
+        if (!TerrainTypes[terrain]?.capturable) continue;
+        const [q, r] = key.split(",").map(Number);
+        const own=state.tileOwner(q, r);
+        if (own===TEAM.AI) continue;
+        const d = hexDistance(tile, {q, r});
+        if (d<best) best=d;
+      }
+      capBonus = (best<999) ? (14 - best) * 0.9 : 0;
+    }
+
+    return (18 - dHQ) * 0.8 + terr * 0.5 + capBonus;
+  }
+
+  attackScore(attacker, target, out, counter, params){
+    const state=this.state;
+    const targetValue = UnitTypes[target.type].value;
+    const atkValue = UnitTypes[attacker.type].value;
+    const killBonus = (out>=target.hp) ? (targetValue*6.0) : 0;
+    const selfDiePenalty = (counter>=attacker.hp) ? (atkValue*5.5) : 0;
+
+    // stop imminent HQ capture - convert HQ offset coords to axial
+    let defendHQ=0;
+    const pHQoff = state.mission.player.hq;
+    const pHQ = offsetToAxial(pHQoff.x, pHQoff.y);
+    if (hexDistance(target, pHQ)===0 && target.type==="INF") defendHQ += 30; // if someone is on HQ, smash them
+    // also stop active capture on AI HQ by player INF
+    const aHQoff = state.mission.ai.hq;
+    const aHQ = offsetToAxial(aHQoff.x, aHQoff.y);
+    if (target.type==="INF" && hexDistance(target, aHQ)<=1) defendHQ += 10;
+
+    const trade = out*targetValue*0.45 - counter*atkValue*0.35;
+    const aggression = params.aggression ?? 1.0;
+
+    return (trade + killBonus + defendHQ) * aggression - selfDiePenalty;
+  }
+
+  positionalScore(unit, to, params){
+    const state=this.state;
+    const terrDef = TerrainTypes[state.tAt(to.q, to.r)]?.def ?? 0;
+    // Convert HQ offset coords to axial
+    const pHQoff = state.mission.player.hq;
+    const pHQ = offsetToAxial(pHQoff.x, pHQoff.y);
+    const aHQoff = state.mission.ai.hq;
+    const aHQ = offsetToAxial(aHQoff.x, aHQoff.y);
+    const dToPlayerHQ = hexDistance(to, pHQ);
+
+    // defend own HQ if capture threat: find closest player INF to AI HQ
+    let defend=0;
+    let minInf=999;
+    for (const u of state.unitsOf(TEAM.PLAYER)){
+      if (u.type!=="INF") continue;
+      const d = hexDistance(u, aHQ);
+      if (d<minInf) minInf=d;
+    }
+    if (minInf<=3){
+      const dSelf = hexDistance(to, aHQ);
+      defend = (8 - dSelf) * 1.8;
+    }
+
+    // capture incentive
+    let cap=0;
+    if (UnitTypes[unit.type].canCapture && state.tileIsCapturable(to.q, to.r)){
+      const own=state.tileOwner(to.q, to.r);
+      if (own!==TEAM.AI) cap += 9;
+      if (state.tileKind(to.q, to.r)==="hq") cap += 100;
+    }
+
+    // prefer better defense
+    const defense = terrDef * 1.1;
+
+    // push toward player HQ
+    const push = (18 - dToPlayerHQ) * 0.6 * (params.aggression ?? 1.0);
+
+    return defend + cap + defense + push;
+  }
+}
+
+/* =========================
+   Main Game Controller
+   ========================= */
+class GameController {
+  constructor(container){
+    this.state = new GameState();
+    this.ui = new UI();
+    this.renderer = new Renderer3D(container);
+    this.ai = new AIController(this.state);
+
+    this.selection = null; // {kind:"unit", unit} or {kind:"tile",q,r}
+    this.hover = null;
+    this.mode = "idle"; // idle | moving | targeting
+    this.reach = null; // reachable cache
+    this.attackTiles = null;
+    this.pendingMove = null; // {unitId, from:{q,r}, to:{q,r}, path:[{q,r}]}
+    this.blockInput = false;
+    this.undoSnapshot = null; // Full state snapshot for proper undo
+    this.undoUnitId = null; // The unit ID that can be undone
+
+    this._bindFront();
+    this._bindHUD();
+    this._bindInput();
+    this._bindKeys();
+
+    this._renderRulesHtml();
+    this.refreshFront();
+    this.loop();
+  }
+
+  _bindFront(){
+    this.ui.btnResetProgress.addEventListener("click", ()=>{
+      clearProgress();
+      this.refreshFront();
+    });
+    this.ui.btnRulesFront.addEventListener("click", ()=>this.showRules());
+
+    // will be wired per renderFront
+  }
+
+  refreshFront(){
+    const progress = loadProgress();
+    const autosave = loadAutosave();
+    const hasAutosave = !!autosave && autosave.missionId!=null;
+    this.ui.renderFront(
+      progress,
+      (id)=>{ this.startMissionById(id, false); },
+      ()=>{ this.continueAutosave(); },
+      hasAutosave
+    );
+    this.ui.setFrontVisible(true);
+  }
+
+  startMissionById(id, tryFromAutosave){
+    const m = Missions.find(x=>x.id===id);
+    if (!m) return;
+    this.ui.setFrontVisible(false);
+    this.state.startMission(m);
+    this.renderer.buildBoard(this.state);
+    this.renderer.syncUnits(this.state);
+    this.renderer.focusOnPlayerStart(this.state);
+    this.clearSelection(true);
+
+    saveAutosave(this.state.toSave());
+    this.ui.renderHUD(this.state, this.selection, this.canUndo());
+    if (this.state.side===TEAM.AI && !this.state.gameOver){
+      this.runAI();
+    }
+  }
+
+  continueAutosave(){
+    const autosave = loadAutosave();
+    if (!autosave || autosave.missionId==null){
+      this.refreshFront();
+      return;
+    }
+    // Only continue if mission unlocked (or completed), but allow anyway
+    this.ui.setFrontVisible(false);
+    this.state.fromSave(autosave);
+    if (!this.state.mission){
+      this.refreshFront();
+      return;
+    }
+    this.renderer.buildBoard(this.state);
+    this.renderer.syncUnits(this.state);
+    this.renderer.focusOnPlayerStart(this.state);
+    this.clearSelection(true);
+
+    this.ui.renderHUD(this.state, this.selection, this.canUndo());
+    if (this.state.side===TEAM.AI && !this.state.gameOver){
+      this.runAI();
+    }
+  }
+
+  _bindHUD(){
+    this.ui.btnMissionSelect.addEventListener("click", ()=>{
+      this.refreshFront();
+    });
+    this.ui.btnRestart.addEventListener("click", ()=>{
+      if (!this.state.mission) return;
+      this.startMissionById(this.state.mission.id, false);
+    });
+    this.ui.btnRules.addEventListener("click", ()=>this.showRules());
+    this.ui.btnUndo.addEventListener("click", ()=>this.undo());
+    this.ui.btnEndTurn.addEventListener("click", ()=>this.endTurn());
+    this.ui.btnCloseModal.addEventListener("click", ()=>this.ui.hideModal());
+
+    this.ui.btnCenter.addEventListener("click", ()=>{
+      if (this.selection?.kind==="unit"){
+        const u=this.selection.unit;
+        this.renderer.centerOnTile(this.state, u.q, u.r);
+      } else if (this.selection?.kind==="tile"){
+        this.renderer.centerOnTile(this.state, this.selection.q, this.selection.r);
+      }
+    });
+
+    this.ui.btnWait.addEventListener("click", ()=>{
+      if (this.selection?.kind==="unit"){
+        const u=this.selection.unit;
+        if (this.state.side!==TEAM.PLAYER) return;
+        if (u.team!==TEAM.PLAYER) return;
+        if (u.spent) return;
+        // finalize capture if standing on capturable
+        this.state.applyCaptureIfAny(u);
+        u.spent = true;
+        u.attacked = false;
+        u.movedFrom = null;
+        this.pendingMove = null;
+        this.mode="idle";
+        this.state.checkGameOver();
+        saveAutosave(this.state.toSave());
+        this.updateHighlights();
+        this.ui.renderHUD(this.state, this.selection, this.canUndo());
+        this.renderer.syncUnits(this.state);
+        if (this.state.gameOver) this.onGameOver();
+      }
+    });
+
+    this.ui.btnProduce.addEventListener("click", ()=>{
+      if (!this.selection) return;
+      if (this.selection.kind!=="tile") return;
+      const {q, r}=this.selection;
+      if (!this.canProduceAt(q, r)) return;
+      this.toggleProduceMenu(true);
+    });
+  }
+
+  canProduceAt(q, r){
+    if (this.state.gameOver) return false;
+    if (this.state.side!==TEAM.PLAYER) return false;
+    if (this.state.tileKind(q, r)!=="factory") return false;
+    if (this.state.tileOwner(q, r)!==TEAM.PLAYER) return false;
+    if (this.state.unitAt(q, r)) return false;
+    return true;
+  }
+
+  toggleProduceMenu(show){
+    this.ui.produceMenu.style.display = show ? "block":"none";
+    this.ui.produceButtons.innerHTML="";
+    if (!show) return;
+
+    for (const k of ProduceList){
+      const ut = UnitTypes[k];
+      const btn = document.createElement("button");
+      btn.className = "btn small";
+      btn.textContent = `${ut.name} (${formatFunds(ut.cost)})`;
+      btn.disabled = this.state.funds[TEAM.PLAYER] < ut.cost;
+      btn.addEventListener("click", ()=>{
+        if (!this.selection || this.selection.kind!=="tile") return;
+        const {q, r}=this.selection;
+        if (!this.canProduceAt(q, r)) return;
+        if (this.state.funds[TEAM.PLAYER] < ut.cost) return;
+
+        this.state.funds[TEAM.PLAYER] -= ut.cost;
+        const nu = this.state.addUnit(k, TEAM.PLAYER, q, r, true);
+        this.state.addLog(`Player produced ${ut.name}#${nu.id} at (${q},${r}).`, "info");
+        this.toggleProduceMenu(false);
+        saveAutosave(this.state.toSave());
+        this.renderer.syncUnits(this.state);
+        this.ui.renderHUD(this.state, this.selection, this.canUndo());
+      });
+      this.ui.produceButtons.appendChild(btn);
+    }
+  }
+
+  _bindInput(){
+    const dom = this.renderer.renderer.domElement;
+    // Store bound handlers for later cleanup
+    this._boundMouseMove = (e)=>this.onMouseMove(e);
+    this._boundMouseLeave = ()=>{ this.hover=null; this.ui.hideTooltip(); };
+    this._boundMouseDown = (e)=>this.onMouseDown(e);
+    this._boundContextMenu = (e)=>e.preventDefault();
+
+    dom.addEventListener("mousemove", this._boundMouseMove);
+    dom.addEventListener("mouseleave", this._boundMouseLeave);
+    dom.addEventListener("mousedown", this._boundMouseDown);
+    dom.addEventListener("contextmenu", this._boundContextMenu);
+  }
+
+  _unbindInput(){
+    const dom = this.renderer.renderer.domElement;
+    if (this._boundMouseMove) dom.removeEventListener("mousemove", this._boundMouseMove);
+    if (this._boundMouseLeave) dom.removeEventListener("mouseleave", this._boundMouseLeave);
+    if (this._boundMouseDown) dom.removeEventListener("mousedown", this._boundMouseDown);
+    if (this._boundContextMenu) dom.removeEventListener("contextmenu", this._boundContextMenu);
+  }
+
+  _bindKeys(){
+    window.addEventListener("keydown", (e)=>{
+      if (this.ui.modalBackdrop.style.display==="flex"){
+        if (e.key==="Escape") this.ui.hideModal();
+        return;
+      }
+      if (this.ui.front.style.display!=="none"){
+        if (e.key==="Escape") return;
+      }
+      if (e.key==="e" || e.key==="E"){
+        this.endTurn();
+      } else if (e.key==="u" || e.key==="U"){
+        this.undo();
+      } else if (e.key==="Escape"){
+        this.cancel();
+      } else if (["w","a","s","d","W","A","S","D"].includes(e.key)){
+        this.panCameraKey(e.key.toLowerCase());
+      }
+    });
+  }
+
+  panCameraKey(k){
+    const step=0.55;
+    const t=this.renderer.controls.target;
+    if (k==="w") t.z -= step;
+    if (k==="s") t.z += step;
+    if (k==="a") t.x -= step;
+    if (k==="d") t.x += step;
+  }
+
+  showRules(){
+    this.ui.showModal("Rules / Help", this.rulesHtml);
+  }
+
+  _renderRulesHtml(){
+    // Keep in-app rules aligned with the Rules Spec comment above.
+    this.rulesHtml = `
+      <div>
+        <b>Steel Front</b> is a compact, fully playable, Nectaris/Military Madness–inspired tactics game.
+        It uses original <b>hex-based</b> maps and simple 3D pieces (no copyrighted assets).
+      </div>
+
+      <h3>Hex Grid</h3>
+      <ul>
+        <li>The map uses a <b>hex grid</b> with axial coordinates <code>(q, r)</code>.</li>
+        <li>Each hex has <b>6 neighbors</b>. Movement and range use hex distance.</li>
+        <li>Hex distance is calculated using the standard cube-coordinate formula.</li>
+      </ul>
+
+      <h3>Core loop</h3>
+      <ul>
+        <li>Player goes first. Each turn: gain income, then act with units, then <code>End Turn</code>.</li>
+        <li>Each unit acts once per turn: <b>move</b> (optional) + <b>attack</b> (optional) or <b>Wait</b>.</li>
+        <li>Attacks are deterministic: the damage preview is exact.</li>
+      </ul>
+
+      <h3>Terrain</h3>
+      <ul>
+        <li><b>Defense</b> reduces incoming damage: damage is multiplied by <code>(1 - 0.07 * Def)</code>.</li>
+        <li>Movement costs depend on movement type (foot/wheel/tread). Water is impassable (air/naval omitted).</li>
+        <li>Capturable tiles: <b>Base</b>, <b>Factory</b>, <b>HQ</b>.</li>
+      </ul>
+
+      <h3>Units</h3>
+      <ul>
+        <li><b>INF</b>: moves 3 (foot), range 1, can capture.</li>
+        <li><b>RECON</b>: moves 6 (wheel), range 1, fast.</li>
+        <li><b>TANK</b>: moves 5 (tread), range 1, strong direct.</li>
+        <li><b>HEAVY</b>: moves 4 (tread), range 1, stronger direct.</li>
+        <li><b>ARTY</b>: moves 4 (tread), range 2–3, indirect; <b>does not counterattack</b> (assumed classic behavior).</li>
+        <li><b>AA</b>: moves 4 (tread), range 1, good vs armor (air units omitted in this version).</li>
+      </ul>
+
+      <h3>Combat (deterministic)</h3>
+      <ul>
+        <li>Base damage depends on attacker/target type. Final damage:
+          <code>floor(Base × (AttackerHP/10) × (1 - 0.07×TargetTerrainDef))</code>.
+        </li>
+        <li><b>Counterattack</b>: if the defender is a direct-fire unit and the attacker is in its range, it counters immediately.</li>
+        <li>No line-of-sight blocking (assumed).</li>
+      </ul>
+
+      <h3>Capture, Income, Production</h3>
+      <ul>
+        <li>Only <b>INF</b> can capture. Capturable tiles have <b>Capture Points (CP)=10</b>.</li>
+        <li>If INF ends its action on an enemy/neutral capturable tile: <code>CP -= INF HP</code>. When CP ≤ 0, ownership flips.</li>
+        <li><b>Income</b>: at start of your turn, +1000 per owned Base/Factory/HQ.</li>
+        <li><b>Production</b>: select an owned, empty Factory → Produce. New unit spawns spent.</li>
+      </ul>
+
+      <h3>Victory / Defeat</h3>
+      <ul>
+        <li>Capture the enemy HQ, <b>or</b> eliminate all enemy units.</li>
+        <li>Lose if your HQ is captured, <b>or</b> you have no units.</li>
+      </ul>
+
+      <h3>Controls</h3>
+      <ul>
+        <li>Click unit → select. Click tile → move. Click enemy in range → attack.</li>
+        <li><code>E</code> End Turn, <code>U</code> Undo (movement before committing), <code>Esc</code> Cancel.</li>
+        <li>Mouse: orbit/zoom; right-drag to pan (also <code>WASD</code> pans target).</li>
+      </ul>
+
+      <div class="warnBox">
+        Assumptions made to keep this single-file campaign tight: no fog-of-war, no air/naval units, no LOS blocking.
+        The mechanics are consistent and fully implemented as described.
+      </div>
+    `;
+  }
+
+  onMouseMove(e){
+    if (!this.state.mission) return;
+    const picked = this.renderer.pick(this.state, e.clientX, e.clientY);
+    this.hover = picked;
+
+    if (!picked){
+      this.ui.hideTooltip();
+      this.ui.clearDamagePreview();
+      return;
+    }
+
+    // tooltip
+    let tipHtml = "";
+    if (picked.kind==="tile"){
+      const tChar=this.state.tAt(picked.q, picked.r);
+      const t=TerrainTypes[tChar];
+      const occ=this.state.unitAt(picked.q, picked.r);
+      const kind=this.state.tileKind(picked.q, picked.r);
+      const owner = kind ? this.state.tileOwner(picked.q, picked.r) : null;
+      const cap = this.state.capture.get(keyQR(picked.q, picked.r));
+      tipHtml = `
+        <div class="title">${t.name} <span class="muted">(${picked.q},${picked.r})</span></div>
+        <div class="line">Defense: +${t.def} • Move cost varies</div>
+        ${kind ? `<div class="line">${kind.toUpperCase()} • Owner: ${owner===null?"Neutral":TEAM_NAME[owner]}</div>` : ``}
+        ${cap && cap.team!==null && (owner===null || owner!==cap.team) ? `<div class="line">Capture: ${TEAM_NAME[cap.team]} CP ${cap.cp}/10</div>` : ``}
+        ${occ ? `<div class="line">Occupied: ${TEAM_NAME[occ.team]} ${UnitTypes[occ.type].name}#${occ.id} (HP ${occ.hp})</div>` : ``}
+        <div class="mini">
+          <span class="tag">${tChar}</span>
+          ${t.capturable?`<span class="tag warn">Capturable</span>`:""}
+          ${tChar==="W"?`<span class="tag bad">Impassable*</span>`:""}
+        </div>
+      `;
+      // Produce button when selecting tile
+      if (this.selection?.kind==="tile" && this.selection.q===picked.q && this.selection.r===picked.r){
+        this.ui.btnProduce.style.display = this.canProduceAt(picked.q, picked.r) ? "inline-block":"none";
+      }
+    } else if (picked.kind==="unit"){
+      const u=picked.unit;
+      const ut=UnitTypes[u.type];
+      const terr=TerrainTypes[this.state.tAt(u.q, u.r)];
+      tipHtml = `
+        <div class="title">${TEAM_NAME[u.team]} ${ut.full} #${u.id}</div>
+        <div class="line">HP ${u.hp}/10 • Move ${ut.move} (${ut.moveType.toUpperCase()})</div>
+        <div class="line">${ut.direct?"Direct":"Indirect"} range ${ut.minR}-${ut.maxR} • Terrain: ${terr.name} (Def +${terr.def})</div>
+        <div class="mini">
+          <span class="tag">${ut.name}</span>
+          <span class="tag">${u.spent?"Spent":"Ready"}</span>
+        </div>
+      `;
+    }
+    this.ui.showTooltip(e.clientX, e.clientY, tipHtml);
+
+    // damage preview when targeting
+    if (this.selection?.kind==="unit" && this.mode==="targeting" && picked.kind==="unit"){
+      const a=this.selection.unit;
+      const t=picked.unit;
+      if (a.team===TEAM.PLAYER && t.team===TEAM.AI && !a.spent){
+        const out = this.state.canAttack(a,t) ? this.state.computeDamage(a,t) : null;
+        if (out!=null){
+          const counter = UnitTypes[a.type].direct ? this.state.computeCounterDamage(a,t) : 0;
+          this.ui.setDamagePreview(out, counter);
+        } else {
+          this.ui.clearDamagePreview();
+        }
+      }
+    } else {
+      this.ui.clearDamagePreview();
+    }
+  }
+
+  onMouseDown(e){
+    if (!this.state.mission) return;
+    if (this.blockInput) return;
+    if (this.ui.front.style.display!=="none") return;
+    if (this.ui.modalBackdrop.style.display==="flex") return;
+
+    const picked = this.renderer.pick(this.state, e.clientX, e.clientY);
+    if (!picked) return;
+
+    // right click cancels or centers
+    if (e.button===2){
+      this.cancel();
+      return;
+    }
+
+    // Left click
+    if (picked.kind==="unit"){
+      this.onClickUnit(picked.unit);
+    } else if (picked.kind==="tile"){
+      this.onClickTile(picked.q, picked.r);
+    }
+  }
+
+  onClickUnit(unit){
+    if (this.state.gameOver) { this.selectUnit(unit); return; }
+
+    // If selecting enemy while we have a selected player unit and in targeting: attempt attack
+    if (this.selection?.kind==="unit" && this.selection.unit.team===TEAM.PLAYER && unit.team===TEAM.AI && this.state.side===TEAM.PLAYER){
+      const a=this.selection.unit;
+      if (!a.spent){
+        // attack from current position
+        if (this.state.canAttack(a, unit)){
+          this.execAttack(a, unit, false);
+          return;
+        }
+      }
+    }
+
+    // Otherwise select unit
+    this.selectUnit(unit);
+  }
+
+  onClickTile(q, r){
+    if (this.state.gameOver) { this.selectTile(q, r); return; }
+
+    // If we have selected player unit and it is ready: attempt move
+    if (this.selection?.kind==="unit" && this.selection.unit.team===TEAM.PLAYER && this.state.side===TEAM.PLAYER){
+      const u=this.selection.unit;
+      if (!u.spent){
+        // If tile is reachable
+        const key = keyQR(q, r);
+        if (this.reach && this.reach.dist.has(key) && this.reach.dist.get(key) <= UnitTypes[u.type].move){
+          // only if empty
+          if (!this.state.unitAt(q, r) || (q===u.q && r===u.r)){
+            // stage movement (undoable) and animate
+            const path = this.state.reconstructPath(this.reach.prev, {q:u.q, r:u.r}, {q, r});
+            this.execMove(u, {q, r}, path, false);
+            return;
+          }
+        }
+      }
+    }
+
+    // else select tile
+    this.selectTile(q, r);
+  }
+
+  selectUnit(unit){
+    this.selection = {kind:"unit", unit};
+    this.mode = (unit.team===TEAM.PLAYER && this.state.side===TEAM.PLAYER && !unit.spent) ? "targeting" : "idle";
+    this.pendingMove = null; // selecting new unit clears staged move
+    this.toggleProduceMenu(false);
+    this.updateHighlights();
+    this.ui.renderHUD(this.state, this.selection, this.canUndo());
+    // Don't auto-center on selection - let user control camera
+  }
+
+  selectTile(q, r){
+    this.selection = {kind:"tile", q, r};
+    this.mode = "idle";
+    this.pendingMove = null;
+    // produce button availability
+    this.ui.btnProduce.style.display = this.canProduceAt(q, r) ? "inline-block":"none";
+    this.toggleProduceMenu(false);
+    this.updateHighlights();
+    this.ui.renderHUD(this.state, this.selection, this.canUndo());
+    // Don't auto-center on selection - let user control camera
+  }
+
+  clearSelection(keepHighlights=false){
+    this.selection = null;
+    this.mode="idle";
+    this.pendingMove = null;
+    this.toggleProduceMenu(false);
+    if (!keepHighlights) this.renderer.clearHighlights();
+    this.ui.renderHUD(this.state, this.selection, this.canUndo());
+  }
+
+  cancel(){
+    // Cancel targeting / pending move
+    this.pendingMove = null;
+    this.toggleProduceMenu(false);
+    this.mode="idle";
+    this.updateHighlights();
+    this.ui.renderHUD(this.state, this.selection, this.canUndo());
+  }
+
+  canUndo(){
+    // Can undo if we have a snapshot and the undoable unit is selected
+    if (!this.undoSnapshot || !this.undoUnitId) return false;
+    if (!this.selection || this.selection.kind!=="unit") return false;
+    const u=this.selection.unit;
+    return u.id===this.undoUnitId && u.team===TEAM.PLAYER && this.state.side===TEAM.PLAYER && !u.spent;
+  }
+
+  undo(){
+    if (!this.canUndo()) return;
+    const unitId = this.undoUnitId;
+
+    // Restore full state from snapshot
+    this.state.fromSave(this.undoSnapshot);
+    this.undoSnapshot = null;
+    this.undoUnitId = null;
+    this.pendingMove = null;
+
+    // Re-select the unit after restore
+    const u = this.state.units.find(x=>x.id===unitId);
+    if (u) {
+      this.selection = {kind:"unit", unit:u};
+      this.state.addLog(`Undo: ${UnitTypes[u.type].name}#${u.id} action reverted.`, "info");
+    }
+
+    saveAutosave(this.state.toSave());
+    this.renderer.syncUnits(this.state);
+    this.updateHighlights();
+    this.ui.renderHUD(this.state, this.selection, this.canUndo());
+  }
+
+  clearUndoSnapshot(){
+    this.undoSnapshot = null;
+    this.undoUnitId = null;
+  }
+
+  async execMove(unit, to, path, isAI){
+    if (this.blockInput && !isAI) return;
+    if (unit.hp<=0) return;
+    if (to.q===unit.q && to.r===unit.r) {
+      // still allow entering targeting mode
+      this.updateHighlights();
+      this.ui.renderHUD(this.state, this.selection, this.canUndo());
+      return;
+    }
+    // Save snapshot before player move for proper undo (only if not already saved for this unit)
+    if (!isAI && (!this.undoSnapshot || this.undoUnitId !== unit.id)){
+      this.undoSnapshot = this.state.toSave();
+      this.undoUnitId = unit.id;
+    }
+    // mark movedFrom once per action to allow undo
+    if (!unit.movedFrom){
+      unit.movedFrom = {q:unit.q, r:unit.r};
+    }
+
+    // Apply logical position at end of animation (so attack checks use updated pos)
+    const from = {q:unit.q, r:unit.r};
+    this.blockInput = !isAI;
+    await this.delay(10);
+
+    // Animate using current location -> path
+    this.renderer.animateMove(unit.id, path, this.state, ()=>{});
+
+    // commit move immediately in state for consistency with AI planning & follow-up clicks
+    unit.q = to.q; unit.r = to.r;
+
+    const who = isAI ? "AI" : "Player";
+    this.state.addLog(`${who} moved ${UnitTypes[unit.type].name}#${unit.id} to (${to.q},${to.r}).`, "info");
+
+    saveAutosave(this.state.toSave());
+    this.updateHighlights();
+    this.ui.renderHUD(this.state, this.selection, this.canUndo());
+    this.renderer.syncUnits(this.state);
+
+    await this.delay(230 + path.length*70);
+    this.blockInput = false;
+  }
+
+  execAttack(attacker, target, isAI){
+    if (this.state.side!==attacker.team) return;
+    if (attacker.spent) return;
+
+    // perform attack
+    const beforeA = attacker.hp;
+    const beforeT = target.hp;
+    const res = this.state.applyAttack(attacker, target);
+    if (!res.ok) return;
+
+    // VFX
+    this.renderer.spawnExplosion(this.renderer.worldPosForTile(this.state, target.q, target.r), 0xffd166);
+    if (res.counter>0) this.renderer.spawnExplosion(this.renderer.worldPosForTile(this.state, attacker.q, attacker.r), 0xffaa88);
+
+    attacker.attacked = true;
+    attacker.spent = true;
+    attacker.movedFrom = null;
+
+    // Clear undo snapshot - attacks are final
+    if (!isAI) this.clearUndoSnapshot();
+
+    // If killed, remove mesh in sync
+    saveAutosave(this.state.toSave());
+    this.renderer.syncUnits(this.state);
+    this.updateHighlights();
+    this.ui.renderHUD(this.state, this.selection, this.canUndo());
+
+    if (this.state.gameOver) this.onGameOver();
+  }
+
+  updateHighlights(){
+    this.renderer.clearHighlights();
+    this.reach = null;
+    this.attackTiles = null;
+
+    if (!this.selection) return;
+
+    if (this.selection.kind==="unit"){
+      const u=this.selection.unit;
+      // selection highlight
+      this.renderer.highlightTiles(this.state, [{q:u.q, r:u.r}], "select");
+
+      if (u.team===TEAM.PLAYER && this.state.side===TEAM.PLAYER && !u.spent){
+        // movement range
+        this.reach = this.state.computeReachable(u);
+        const moveTiles = this.reach.tiles.filter(t=>!(t.q===u.q && t.r===u.r));
+        this.renderer.highlightTiles(this.state, moveTiles, "move");
+
+        // attack range from current position
+        const ut=UnitTypes[u.type];
+        this.attackTiles = this.state.tilesInRange({q:u.q, r:u.r}, ut.minR, ut.maxR);
+        this.renderer.highlightTiles(this.state, this.attackTiles, "attack");
+      }
+      // hide produce button
+      this.ui.btnProduce.style.display="none";
+      this.toggleProduceMenu(false);
+    }
+
+    if (this.selection.kind==="tile"){
+      const {q, r}=this.selection;
+      this.renderer.highlightTiles(this.state, [{q, r}], "select");
+      this.ui.btnProduce.style.display = this.canProduceAt(q, r) ? "inline-block":"none";
+    }
+  }
+
+  endTurn(){
+    if (this.state.gameOver) return;
+    if (this.state.side!==TEAM.PLAYER) return;
+
+    // Clear undo snapshot on turn end
+    this.clearUndoSnapshot();
+
+    // finalize capture for any player INF that is ready but on tile? In this ruleset capture is applied on Wait/after attack/move end.
+    // We'll also apply capture for any player INF that has moved but not spent? That's ambiguous; keep strict: capture on Wait.
+    // But to avoid accidental no-capture, apply capture for all player INF that are spent and ended on site already done; here apply for any INF that is spent (already waited/attacked) - safe; and any INF that is not spent but stands on capturable: apply as if they ended action at end-turn (assumed convenience).
+    for (const u of this.state.unitsOf(TEAM.PLAYER)){
+      if (u.type==="INF" && !u.spent){
+        // treat as waited-in-place at end turn
+        this.state.applyCaptureIfAny(u);
+        u.spent = true;
+      }
+      u.movedFrom = null;
+    }
+
+    this.state.endTurn();
+    saveAutosave(this.state.toSave());
+    this.updateHighlights();
+    this.ui.renderHUD(this.state, this.selection, this.canUndo());
+    this.renderer.syncUnits(this.state);
+
+    if (this.state.gameOver) { this.onGameOver(); return; }
+    if (this.state.side===TEAM.AI) this.runAI();
+  }
+
+  async runAI(){
+    this.blockInput = true;
+    this.clearSelection(true);
+    this.ui.renderHUD(this.state, this.selection, this.canUndo());
+    await this.delay(220);
+    await this.ai.takeTurn(this.renderer, this.ui, this);
+    this.blockInput = false;
+    this.updateHighlights();
+    this.ui.renderHUD(this.state, this.selection, this.canUndo());
+    this.renderer.syncUnits(this.state);
+    if (this.state.gameOver) this.onGameOver();
+  }
+
+  onGameOver(){
+    const winner = this.state.winner;
+    const won = winner===TEAM.PLAYER;
+    const title = won ? "Victory!" : "Defeat";
+    const msg = won
+      ? `You completed <b>${this.state.mission.name}</b>.`
+      : `You lost <b>${this.state.mission.name}</b>.`;
+
+    // update progress
+    if (won){
+      const p=loadProgress();
+      if (!p.completed.includes(this.state.mission.id)) p.completed.push(this.state.mission.id);
+      p.completed.sort((a,b)=>a-b);
+      p.unlocked = Math.max(p.unlocked, Math.min(Missions.length, this.state.mission.id+1));
+      saveProgress(p);
+    }
+
+    const nextId = won ? Math.min(Missions.length, this.state.mission.id+1) : this.state.mission.id;
+
+    this.ui.showModal(title, `
+      <div style="font-weight:900;font-size:14px;margin-bottom:6px;color:${won?"#bdf3d0":"#ffd0d6"}">${title}</div>
+      <div>${msg}</div>
+      <div class="divider"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn small" id="modalMissionSelect">Mission Select</button>
+        <button class="btn small" id="modalRestart">Restart</button>
+        ${won && nextId!==this.state.mission.id ? `<button class="btn small good" id="modalNext">Next Mission</button>` : ``}
+      </div>
+      <div class="warnBox" style="margin-top:10px">
+        Tip: Capturing bases and factories fuels your economy. Use terrain defense (+1 forest, +2 mountain) to win trades.
+      </div>
+    `);
+
+    setTimeout(()=>{
+      const ms = document.getElementById("modalMissionSelect");
+      const rr = document.getElementById("modalRestart");
+      const nn = document.getElementById("modalNext");
+      if (ms) ms.onclick = ()=>{ this.ui.hideModal(); this.refreshFront(); };
+      if (rr) rr.onclick = ()=>{ this.ui.hideModal(); this.startMissionById(this.state.mission.id,false); };
+      if (nn) nn.onclick = ()=>{ this.ui.hideModal(); this.startMissionById(nextId,false); };
+    }, 0);
+  }
+
+  delay(ms){ return new Promise(r=>setTimeout(r, ms)); }
+
+  loop(){
+    let last = performance.now();
+    const tick = (now)=>{
+      const dt = Math.min(0.05, (now-last)/1000);
+      last=now;
+      this.renderer.update(dt);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+}
+
+/* =========================
+   Boot
+   ========================= */
+const controller = new GameController(document.getElementById("three"));
+
+// Wire mission select from HUD
+controller.ui.btnMissionSelect.addEventListener("click", ()=>{
+  controller.ui.hideModal();
+  controller.refreshFront();
+});
+
+// Add in-front autosave continue button behavior
+(function(){
+  const autosave = loadAutosave();
+  // front rendering already includes a Continue button (it simply continues autosave)
+})();
+
+// If there's an autosave and mission select opened, show hint in progress text
+(function(){
+  const autosave = loadAutosave();
+  if (autosave?.missionId){
+    const m = Missions.find(x=>x.id===autosave.missionId);
+    if (m){
+      const p = loadProgress();
+      controller.ui.progressText.textContent =
+        `Unlocked: Mission ${p.unlocked} / ${Missions.length}. Completed: ${p.completed.length}. Autosave: ${m.name} (Turn ${autosave.turn}, ${TEAM_NAME[autosave.side]} to act).`;
+    }
+  }
+})();
+
+// Button: Rules on front
+controller.ui.btnRulesFront.addEventListener("click", ()=>controller.showRules());
+
+// Show rules if opened with hash
+if (location.hash==="#rules") controller.showRules();
+
+</script>
+</body>
+</html>
