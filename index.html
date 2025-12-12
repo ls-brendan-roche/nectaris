@@ -1016,6 +1016,10 @@ class GameState {
     this.owners = new Map(obj.owners||[]);
     this.capture = new Map(obj.capture||[]);
     this.units = obj.units||[];
+    // Backward compatibility: ensure movementUsed exists on all units
+    for (const u of this.units) {
+      if (u.movementUsed === undefined) u.movementUsed = 0;
+    }
     this.nextUnitId = obj.nextUnitId||1;
     this.turn = obj.turn||1;
     this.side = obj.side ?? TEAM.PLAYER;
@@ -1076,6 +1080,7 @@ class GameState {
       spent: !!spent,
       movedFrom: null,
       attacked: false,
+      movementUsed: 0,
     };
     this.units.push(u);
     return u;
@@ -1203,6 +1208,7 @@ class GameState {
       u.spent = false;
       u.movedFrom = null;
       u.attacked = false;
+      u.movementUsed = 0;
     }
   }
 
@@ -1232,7 +1238,16 @@ class GameState {
   }
 
   computeReachable(unit) {
-    const maxMP = UnitTypes[unit.type].move;
+    const totalMP = UnitTypes[unit.type].move;
+    const usedMP = unit.movementUsed || 0;
+    const maxMP = totalMP - usedMP;
+
+    // If no movement points left, return current position only
+    if (maxMP <= 0) {
+      const startK = keyQR(unit.q, unit.r);
+      return { dist: new Map([[startK, 0]]), prev: new Map(), tiles: [{q: unit.q, r: unit.r, cost: 0}] };
+    }
+
     const dist = new Map(); // keyQR -> cost
     const prev = new Map(); // keyQR -> prevKeyQR
     const startK = keyQR(unit.q, unit.r);
@@ -5441,6 +5456,14 @@ class GameController {
     if (!unit.movedFrom){
       unit.movedFrom = {q:unit.q, r:unit.r};
     }
+
+    // Calculate and accumulate movement cost for this path
+    let pathCost = 0;
+    for (const step of path) {
+      const terrain = this.state.tAt(step.q, step.r);
+      pathCost += this.state.movementCost(unit.type, terrain);
+    }
+    unit.movementUsed = (unit.movementUsed || 0) + pathCost;
 
     // Apply logical position at end of animation (so attack checks use updated pos)
     const from = {q:unit.q, r:unit.r};
