@@ -4267,7 +4267,12 @@ class ThreatMap {
 
     for (const enemy of enemies) {
       if (enemy.hp <= 0) continue;
+      // Assume enemies have full movement on their next turn for threat assessment
+      // Save and temporarily zero out movementUsed to get accurate threat range
+      const savedMovementUsed = enemy.movementUsed || 0;
+      enemy.movementUsed = 0;
       const reach = state.computeReachable(enemy);
+      enemy.movementUsed = savedMovementUsed;  // Restore original value
       const ut = UnitTypes[enemy.type];
 
       // For each tile this enemy can reach
@@ -5293,7 +5298,18 @@ class GameController {
       if (a.team===TEAM.PLAYER && t.team===TEAM.AI && !a.spent){
         const out = this.state.canAttack(a,t) ? this.state.computeDamage(a,t) : null;
         if (out!=null){
-          const counter = UnitTypes[a.type].direct ? this.state.computeCounterDamage(a,t) : 0;
+          // Counter damage is calculated AFTER defender takes damage, so we need to
+          // simulate the wounded HP to show accurate preview
+          let counter = 0;
+          if (UnitTypes[a.type].direct) {
+            const woundedHP = clamp(t.hp - out, 0, 10);
+            if (woundedHP > 0) {
+              // Counter damage scales with defender's wounded HP
+              // Base counter uses current HP, so scale by (woundedHP / currentHP)
+              const baseCounter = this.state.computeCounterDamage(a, t);
+              counter = Math.floor(baseCounter * (woundedHP / t.hp));
+            }
+          }
           this.ui.setDamagePreview(out, counter);
         } else {
           this.ui.clearDamagePreview();
@@ -5457,8 +5473,9 @@ class GameController {
       return;
     }
     // Save snapshot before player move for undo - always save so undo reverts only the last action
+    // IMPORTANT: Must deep clone to avoid shared references with live state
     if (!isAI) {
-      this.undoSnapshot = this.state.toSave();
+      this.undoSnapshot = JSON.parse(JSON.stringify(this.state.toSave()));
       this.undoUnitId = unit.id;
     }
     // mark movedFrom once per action to allow undo
