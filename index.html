@@ -1096,6 +1096,11 @@ class GameState {
     if (u) u.hp=0;
   }
 
+  cleanupDeadUnits() {
+    // Remove dead units from array to prevent memory accumulation
+    this.units = this.units.filter(u => u.hp > 0);
+  }
+
   startMission(mission) {
     this.reset();
     this.mission = mission;
@@ -1224,7 +1229,7 @@ class GameState {
         const tileOwner = this.tileOwner(u.q, u.r);
         if (tileOwner === u.team && u.hp < 10) {
           const healAmt = Math.min(HEALING_CONFIG.amount, 10 - u.hp);
-          u.hp += healAmt;
+          u.hp = Math.round(u.hp + healAmt);  // Ensure integer HP
           healEvents.push({ unitId: u.id, q: u.q, r: u.r, amount: healAmt });
           this.addLog(`${UnitTypes[u.type].name}#${u.id} heals +${healAmt} HP on ${info.name}.`, "info");
         }
@@ -1240,6 +1245,7 @@ class GameState {
     // Here we just swap sides.
     this.side = (this.side===TEAM.PLAYER)?TEAM.AI:TEAM.PLAYER;
     if (this.side===TEAM.PLAYER) this.turn++;
+    this.cleanupDeadUnits();
     this.lastHealEvents = this.startTurnIncomeAndReady();
     this.checkGameOver();
   }
@@ -1325,6 +1331,16 @@ class GameState {
       k = prev.get(k);
     }
     path.reverse();
+    // Validate path connects to destination
+    if (path.length > 0) {
+      const last = path[path.length - 1];
+      if (last.q !== to.q || last.r !== to.r) {
+        console.warn(`Path reconstruction incomplete: ends at (${last.q},${last.r}) not (${to.q},${to.r})`);
+      }
+    }
+    if (maxIter <= 0) {
+      console.warn(`Path reconstruction hit iteration limit`);
+    }
     return path;
   }
 
@@ -1363,7 +1379,9 @@ class GameState {
     const terrDef = TerrainTypes[this.tAt(t.q, t.r)]?.def ?? 0;
     const hpScale = (a.hp / 10);
     const defScale = (1 - DEFENSE_SCALE_FACTOR*terrDef);
-    const dmg = Math.floor(base * hpScale * defScale);
+    const rawDmg = base * hpScale * defScale;
+    // Ensure minimum 1 damage when attacking (prevents HP=1 units dealing 0 damage)
+    const dmg = base > 0 ? Math.max(1, Math.floor(rawDmg)) : 0;
     return clamp(dmg, 0, 10);
   }
 
@@ -1386,7 +1404,7 @@ class GameState {
 
     const out = this.computeDamage(attacker, target, pos);
 
-    target.hp = clamp(target.hp - out, 0, 10);
+    target.hp = Math.round(clamp(target.hp - out, 0, 10));  // Ensure integer HP
     let killed = target.hp===0;
 
     // Counter if target survived - calculate AFTER damage so defender counters with wounded HP
@@ -1394,7 +1412,7 @@ class GameState {
       ? this.computeCounterDamage(attacker, target, pos)
       : 0;
     if (counter > 0) {
-      attacker.hp = clamp(attacker.hp - counter, 0, 10);
+      attacker.hp = Math.round(clamp(attacker.hp - counter, 0, 10));  // Ensure integer HP
     }
     const aName = `${TEAM_NAME[attacker.team]} ${UnitTypes[attacker.type].name}#${attacker.id}`;
     const tName = `${TEAM_NAME[target.team]} ${UnitTypes[target.type].name}#${target.id}`;
@@ -4321,12 +4339,9 @@ class ThreatMap {
 
     for (const enemy of enemies) {
       if (enemy.hp <= 0) continue;
-      // Assume enemies have full movement on their next turn for threat assessment
-      // Save and temporarily zero out movementUsed to get accurate threat range
-      const savedMovementUsed = enemy.movementUsed || 0;
-      enemy.movementUsed = 0;
-      const reach = state.computeReachable(enemy);
-      enemy.movementUsed = savedMovementUsed;  // Restore original value
+      // Use a copy of the enemy to avoid mutating live state during calculation
+      const enemyForCalc = { ...enemy, movementUsed: 0 };
+      const reach = state.computeReachable(enemyForCalc);
       const ut = UnitTypes[enemy.type];
 
       // For each tile this enemy can reach
@@ -4942,9 +4957,27 @@ class AIController {
 
     for (const u of state.unitsOf(TEAM.PLAYER)) {
       if (u.type !== "INF" || u.hp <= 0) continue;
-      const dist = hexDistance(u, aiHQ);
-      const moveRange = UnitTypes.INF.move;
-      const turnsToReach = Math.ceil(dist / moveRange);
+
+      // Use actual pathfinding to account for terrain costs
+      const unitForCalc = { ...u, movementUsed: 0 };
+      const reach = state.computeReachable(unitForCalc);
+      const hqKey = keyQR(aiHQ.q, aiHQ.r);
+      const distToHQ = reach.dist.get(hqKey);
+
+      let turnsToReach;
+      if (distToHQ !== undefined) {
+        // Can reach HQ this turn
+        turnsToReach = 1;
+      } else {
+        // Estimate based on closest reachable tile to HQ
+        let minDist = Infinity;
+        for (const tile of reach.tiles) {
+          const d = hexDistance(tile, aiHQ);
+          minDist = Math.min(minDist, d);
+        }
+        const moveRange = UnitTypes.INF.move;
+        turnsToReach = 1 + Math.ceil(minDist / moveRange);
+      }
 
       if (turnsToReach < minTurns) {
         minTurns = turnsToReach;
