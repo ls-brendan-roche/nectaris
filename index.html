@@ -66,9 +66,14 @@
       cursor:pointer;
       user-select:none;
       box-shadow:0 10px 24px rgba(0,0,0,.28);
+      transition: all 0.15s ease, transform 0.1s ease;
     }
-    .btn:hover{background:linear-gradient(180deg,var(--btnH),#162236)}
-    .btn:active{transform:translateY(1px)}
+    .btn:hover{
+      background:linear-gradient(180deg,var(--btnH),#162236);
+      box-shadow:0 12px 28px rgba(0,0,0,.35), 0 0 0 1px rgba(125,183,255,0.12);
+      transform:translateY(-1px);
+    }
+    .btn:active{transform:translateY(1px) scale(0.98); box-shadow:0 6px 16px rgba(0,0,0,.25)}
     .btn.small{padding:6px 8px;border-radius:9px;font-size:12px}
     .btn.danger{border-color:#3b1a22;background:linear-gradient(180deg,#2a0f17,#1a0a10)}
     .btn.danger:hover{background:linear-gradient(180deg,#371522,#1f0b12)}
@@ -125,10 +130,17 @@
       border:1px solid rgba(255,255,255,.12);
       border-radius:12px;
       box-shadow:0 14px 35px rgba(0,0,0,.35);
-      transform:translate(10px,10px);
+      transform:translate(10px,15px) scale(0.96);
       min-width:190px;
-      display:none;
       font-size:12px;
+      opacity:0;
+      visibility:hidden;
+      transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s;
+    }
+    #tooltip.visible{
+      opacity:1;
+      visibility:visible;
+      transform:translate(10px,10px) scale(1);
     }
     #tooltip .title{font-weight:800;margin-bottom:4px}
     #tooltip .line{color:var(--muted)}
@@ -143,6 +155,11 @@
       justify-content:center;
       pointer-events:auto;
       padding:16px;
+      opacity:0;
+      transition: opacity 0.25s ease;
+    }
+    #modalBackdrop.visible{
+      opacity:1;
     }
     #modal{
       width:min(920px, 96vw);
@@ -153,6 +170,13 @@
       border-radius:18px;
       box-shadow:0 30px 80px rgba(0,0,0,.55);
       padding:14px 14px 12px;
+      transform: scale(0.95) translateY(10px);
+      transition: transform 0.25s ease, opacity 0.25s ease;
+      opacity:0;
+    }
+    #modalBackdrop.visible #modal{
+      transform: scale(1) translateY(0);
+      opacity:1;
     }
     #modal header{display:flex;justify-content:space-between;align-items:center;gap:10px}
     #modal header h2{margin:0;font-size:16px}
@@ -212,6 +236,48 @@
     .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
     .kv{display:flex;justify-content:space-between;color:#dbe7ff;font-size:12px;border-bottom:1px dashed rgba(255,255,255,.08);padding-bottom:4px}
     .kv .k{color:var(--muted)}
+
+    /* === TRANSITIONS & ANIMATIONS === */
+    .panel, .pill, .btn, #tooltip, #modal, #modalBackdrop {
+      transition: opacity 0.2s ease, transform 0.2s ease, box-shadow 0.15s ease;
+    }
+
+    /* Entrance animations */
+    @keyframes slideInLeft {
+      from { opacity: 0; transform: translateX(-20px); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    @keyframes turnPulse {
+      0% { transform: scale(1); }
+      30% { transform: scale(1.12); }
+      100% { transform: scale(1); }
+    }
+    @keyframes gentlePulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.7; }
+    }
+
+    /* Panel entrance animations with stagger */
+    #leftPanel .panel {
+      animation: slideInLeft 0.3s ease-out backwards;
+    }
+    #leftPanel .panel:nth-child(1) { animation-delay: 0s; }
+    #leftPanel .panel:nth-child(2) { animation-delay: 0.08s; }
+    #leftPanel .panel:nth-child(3) { animation-delay: 0.16s; }
+
+    .topbar .pill {
+      animation: fadeIn 0.25s ease-out;
+    }
+
+    /* Turn indicator pulse */
+    .turn-pulse {
+      animation: turnPulse 0.4s ease-out;
+    }
+
     @media (max-width:860px){
       #missions{grid-template-columns:1fr}
       #leftPanel{width:290px}
@@ -1394,7 +1460,7 @@ class Renderer3D {
     this.container = container;
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.Fog(0x070b10, 24, 60);
+    this.scene.fog = new THREE.Fog(0x0a0e14, 28, 70);
 
     this.camera = new THREE.PerspectiveCamera(55, 1, 0.1, 200);
     this.camera.position.set(16, 22, 22);
@@ -1405,15 +1471,23 @@ class Renderer3D {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(this.renderer.domElement);
 
-    const hemi = new THREE.HemisphereLight(0xcfe6ff, 0x1a2430, 0.9);
+    // Hemisphere light - warmer sky, cooler ground
+    const hemi = new THREE.HemisphereLight(0xddeeff, 0x1a2838, 0.85);
     this.scene.add(hemi);
 
-    const dir = new THREE.DirectionalLight(0xffffff, 1.2);
+    // Main directional light - slightly warm
+    const dir = new THREE.DirectionalLight(0xfff8e8, 1.15);
     dir.position.set(10, 18, 6);
     dir.castShadow = false;
     this.scene.add(dir);
 
-    const ambient = new THREE.AmbientLight(0x203040, 0.35);
+    // Fill light from opposite side - cool blue
+    const fill = new THREE.DirectionalLight(0x8090b0, 0.25);
+    fill.position.set(-8, 12, -6);
+    this.scene.add(fill);
+
+    // Reduced ambient for better contrast
+    const ambient = new THREE.AmbientLight(0x203040, 0.28);
     this.scene.add(ambient);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -1448,6 +1522,12 @@ class Renderer3D {
 
     this.animations = new Map(); // unitId -> {pathWorld:Vector3[], t, speed, doneCb}
     this.vfx = []; // {mesh, life}
+    this.waterSurfaces = []; // water surface meshes for animation
+    this.damageNumbers = []; // floating damage number sprites
+    this.unitFlinches = new Map(); // unitId -> flinch animation data
+    this.shakeIntensity = 0;
+    this.shakeDecay = 8;
+    this.originalCameraPos = new THREE.Vector3();
 
     this._makeMaterials();
 
@@ -1482,6 +1562,10 @@ class Renderer3D {
     this.attackHighlightMeshes = [];
     this.animations.clear();
     this.vfx = [];
+    this.waterSurfaces = [];
+    this.damageNumbers = [];
+    this.unitFlinches.clear();
+    this.shakeIntensity = 0;
   }
 
   // Create hex-shaped geometry (flat-top, 6 sides)
@@ -1557,19 +1641,38 @@ class Renderer3D {
         tree.position.set(worldPos.x + offset, topY - 0.05, worldPos.z + offset);
         tree.scale.setScalar(0.9);
         this.boardGroup.add(tree);
+        // Secondary smaller tree for variety (on some tiles)
+        if ((q + r * 7) % 3 === 0) {
+          const tree2 = new THREE.Group();
+          const trunk2 = new THREE.Mesh(new THREE.CylinderGeometry(0.04,0.05,0.16,6), new THREE.MeshLambertMaterial({color:0x4a2f17}));
+          trunk2.position.set(0, 0.25, 0);
+          const crown2 = new THREE.Mesh(new THREE.ConeGeometry(0.12,0.26,8), new THREE.MeshLambertMaterial({color:0x1a3820}));
+          crown2.position.set(0, 0.40, 0);
+          tree2.add(trunk2,crown2);
+          tree2.position.set(worldPos.x - offset * 0.8, topY - 0.08, worldPos.z - offset * 0.6);
+          tree2.scale.setScalar(0.7);
+          this.boardGroup.add(tree2);
+        }
       } else if (terrain==="M"){
         const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22,0), new THREE.MeshLambertMaterial({color:0x5a6068}));
         rock.position.set(worldPos.x + 0.08, topY - 0.06, worldPos.z - 0.05);
         rock.rotation.set(0.2, (q*0.7+r*0.9)%Math.PI, 0.15);
         this.boardGroup.add(rock);
+        // Secondary smaller rock for variety
+        const rock2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.11,0), new THREE.MeshLambertMaterial({color:0x4a5058}));
+        rock2.position.set(worldPos.x - 0.14, topY - 0.10, worldPos.z + 0.10);
+        rock2.rotation.set(0.4, (q*0.3+r*0.5)%Math.PI, 0.3);
+        this.boardGroup.add(rock2);
       } else if (terrain==="W"){
         mesh.material = new THREE.MeshLambertMaterial({color:0x123a5c, transparent:true, opacity:0.9});
-        // add "surface" plane (hex-shaped)
+        // add "surface" plane (hex-shaped) with animation data
         const surfGeo = this.createHexPlaneGeometry();
         const surf = new THREE.Mesh(surfGeo, new THREE.MeshBasicMaterial({color:0x1c5a86, transparent:true, opacity:0.35}));
-        surf.rotation.x = -Math.PI/2;
         surf.position.set(worldPos.x, topY - 0.02, worldPos.z);
+        surf.userData.baseY = topY - 0.02;
+        surf.userData.phase = (q * 0.7 + r * 0.9); // offset for wave variation
         this.boardGroup.add(surf);
+        this.waterSurfaces.push(surf);
       } else if (terrain==="B" || terrain==="X" || terrain==="H"){
         const b = new THREE.Mesh(new THREE.CylinderGeometry(0.26,0.26,0.16,18), new THREE.MeshLambertMaterial({color: terrain==="H" ? 0x6a4a80 : (terrain==="X"?0x2f7d86:0x2f7a56)}));
         b.position.set(worldPos.x, topY + 0.02, worldPos.z);
@@ -1624,9 +1727,9 @@ class Renderer3D {
     pad.position.y = 0.02;
     g.add(pad);
 
-    // body variations
-    const accent = new THREE.MeshLambertMaterial({color:teamColor});
-    const metal = new THREE.MeshLambertMaterial({color:0x9aa7b7});
+    // body variations with subtle emissive glow
+    const accent = new THREE.MeshLambertMaterial({color:teamColor, emissive:teamColor, emissiveIntensity:0.12});
+    const metal = new THREE.MeshLambertMaterial({color:0x9aa7b7, emissive:0x9aa7b7, emissiveIntensity:0.05});
     const dark = new THREE.MeshLambertMaterial({color:0x2c3642});
     const olive = new THREE.MeshLambertMaterial({color: unit.team===TEAM.PLAYER?0x284b6b:0x5a2b2f});
 
@@ -1859,33 +1962,81 @@ class Renderer3D {
     this.controls.target.set(focusX, 0, focusZ);
   }
 
-  spawnExplosion(worldPos, color=0xffd166){
+  spawnExplosion(worldPos, color=0xffd166, intensity=1.0){
     const group = new THREE.Group();
-    // core flash
+
+    // Core flash - larger, brighter
     const core = new THREE.Mesh(
-      new THREE.SphereGeometry(0.12, 10, 8),
-      new THREE.MeshBasicMaterial({color, transparent:true, opacity:0.9})
+      new THREE.SphereGeometry(0.15 * intensity, 12, 10),
+      new THREE.MeshBasicMaterial({color, transparent:true, opacity:0.95})
     );
     group.add(core);
-    // particles
+
+    // Inner ring flash
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.08, 0.2, 16),
+      new THREE.MeshBasicMaterial({color: 0xffffff, transparent:true, opacity:0.7, side: THREE.DoubleSide})
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.05;
+    group.add(ring);
+
+    // Main particles (fire/smoke)
     const parts = [];
-    for (let i=0;i<10;i++){
+    const partCount = Math.floor(12 * intensity);
+    for (let i=0; i<partCount; i++){
+      const isSmoke = i > partCount * 0.6;
       const p = new THREE.Mesh(
-        new THREE.SphereGeometry(0.05, 8, 6),
-        new THREE.MeshBasicMaterial({color, transparent:true, opacity:0.8})
+        new THREE.SphereGeometry(isSmoke ? 0.07 : 0.05, 8, 6),
+        new THREE.MeshBasicMaterial({
+          color: isSmoke ? 0x3a3a3a : color,
+          transparent:true,
+          opacity: isSmoke ? 0.5 : 0.8
+        })
       );
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 0.8 + Math.random() * 1.2;
       p.userData.vel = new THREE.Vector3(
-        (Math.random()-0.5)*1.5,
-        (Math.random())*1.6,
-        (Math.random()-0.5)*1.5
+        Math.cos(angle) * speed * (isSmoke ? 0.4 : 1),
+        0.8 + Math.random() * 1.4,
+        Math.sin(angle) * speed * (isSmoke ? 0.4 : 1)
       );
-      p.position.set((Math.random()-0.5)*0.1, 0.05+(Math.random()*0.15), (Math.random()-0.5)*0.1);
+      p.userData.isSmoke = isSmoke;
+      p.position.set(
+        (Math.random()-0.5)*0.12,
+        0.05 + Math.random()*0.1,
+        (Math.random()-0.5)*0.12
+      );
       parts.push(p);
       group.add(p);
     }
+
+    // Debris particles (small dark chunks)
+    const debris = [];
+    for (let i=0; i<4; i++){
+      const d = new THREE.Mesh(
+        new THREE.BoxGeometry(0.03, 0.03, 0.03),
+        new THREE.MeshBasicMaterial({color: 0x2a2a2a})
+      );
+      const angle = Math.random() * Math.PI * 2;
+      d.userData.vel = new THREE.Vector3(
+        Math.cos(angle) * 1.8,
+        1.5 + Math.random() * 2,
+        Math.sin(angle) * 1.8
+      );
+      d.userData.rotVel = new THREE.Vector3(
+        (Math.random()-0.5)*10,
+        (Math.random()-0.5)*10,
+        (Math.random()-0.5)*10
+      );
+      d.position.set(0, 0.1, 0);
+      debris.push(d);
+      group.add(d);
+    }
+
     group.position.copy(worldPos);
     this.vfxGroup.add(group);
-    this.vfx.push({mesh:group, life:VFX_LIFETIME, parts, core});
+    this.vfx.push({mesh:group, life:VFX_LIFETIME, parts, debris, core, ring});
   }
 
   animateMove(unitId, pathTiles, state, doneCb){
@@ -1967,18 +2118,50 @@ class Renderer3D {
     for (let i=this.vfx.length-1;i>=0;i--){
       const v=this.vfx[i];
       v.life -= dt;
-      const t = clamp(1 - v.life/VFX_LIFETIME, 0,1);
-      if (v.core) v.core.scale.setScalar(1 + t*2.2);
-      if (v.core) v.core.material.opacity = 0.9*(1-t);
+      const lifetime = v.isMuzzleFlash ? 0.15 : VFX_LIFETIME;
+      const t = clamp(1 - v.life/lifetime, 0,1);
+
+      // Core flash
+      if (v.core) {
+        v.core.scale.setScalar(1 + t*2.5);
+        v.core.material.opacity = 0.95*(1-t*t);
+      }
+      // Ring expansion
+      if (v.ring) {
+        v.ring.scale.setScalar(1 + t*4);
+        v.ring.material.opacity = 0.7*(1-t);
+      }
+      // Fire/smoke particles
       if (v.parts){
         for (const p of v.parts){
           p.position.addScaledVector(p.userData.vel, dt);
-          p.material.opacity = 0.8*(1-t);
-          p.scale.setScalar(1 - t*0.4);
+          p.userData.vel.y -= dt * 3.5; // gravity
+          if (p.userData.isSmoke) {
+            p.material.opacity = 0.5*(1-t*0.7);
+            p.scale.setScalar(1 + t*1.5);
+          } else {
+            p.material.opacity = 0.8*(1-t);
+            p.scale.setScalar(1 - t*0.5);
+          }
         }
       }
+      // Debris with rotation
+      if (v.debris){
+        for (const d of v.debris){
+          d.position.addScaledVector(d.userData.vel, dt);
+          d.userData.vel.y -= dt * 6; // heavier gravity
+          d.rotation.x += d.userData.rotVel.x * dt;
+          d.rotation.y += d.userData.rotVel.y * dt;
+          d.rotation.z += d.userData.rotVel.z * dt;
+        }
+      }
+      // Muzzle flash
+      if (v.isMuzzleFlash && v.flash) {
+        v.flash.scale.setScalar(1 + t*0.5);
+        v.flash.material.opacity = 0.9*(1-t*t);
+      }
+
       if (v.life<=0){
-        // Properly dispose THREE.js resources to prevent GPU memory leaks
         v.mesh.traverse(child => {
           if (child.geometry) child.geometry.dispose();
           if (child.material) child.material.dispose();
@@ -1988,7 +2171,154 @@ class Renderer3D {
       }
     }
 
+    // Water surface animation
+    const time = performance.now() * 0.001;
+    for (const surf of this.waterSurfaces) {
+      surf.position.y = surf.userData.baseY + Math.sin(time * 1.5 + surf.userData.phase) * 0.012;
+      surf.material.opacity = 0.32 + Math.sin(time * 2 + surf.userData.phase) * 0.04;
+    }
+
+    // Floating damage numbers
+    for (let i = this.damageNumbers.length - 1; i >= 0; i--) {
+      const dn = this.damageNumbers[i];
+      dn.life -= dt;
+      dn.sprite.position.addScaledVector(dn.vel, dt);
+      dn.vel.y -= dt * 2; // slight gravity
+      dn.sprite.material.opacity = clamp(dn.life / 0.4, 0, 1);
+
+      if (dn.life <= 0) {
+        dn.sprite.material.map.dispose();
+        dn.sprite.material.dispose();
+        this.vfxGroup.remove(dn.sprite);
+        this.damageNumbers.splice(i, 1);
+      }
+    }
+
+    // Unit flinch animations
+    const now = performance.now();
+    for (const [unitId, flinch] of this.unitFlinches.entries()) {
+      const mesh = this.unitMeshes.get(unitId);
+      if (!mesh) {
+        this.unitFlinches.delete(unitId);
+        continue;
+      }
+      const elapsed = now - flinch.startTime;
+      const t = clamp(elapsed / flinch.duration, 0, 1);
+      // Quick back, slow return
+      const flinchT = t < 0.3 ? t / 0.3 : 1 - ((t - 0.3) / 0.7);
+      const eased = flinchT * (2 - flinchT); // ease out quad
+      mesh.position.copy(flinch.originalPos).addScaledVector(flinch.offset, eased);
+
+      if (t >= 1) {
+        mesh.position.copy(flinch.originalPos);
+        this.unitFlinches.delete(unitId);
+      }
+    }
+
+    // Screen shake
+    if (this.shakeIntensity > 0.001) {
+      this.originalCameraPos.copy(this.camera.position);
+      this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
+      this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity * 0.5;
+      this.camera.position.z += (Math.random() - 0.5) * this.shakeIntensity;
+      this.shakeIntensity *= Math.exp(-this.shakeDecay * dt);
+    }
+
     this.renderer.render(this.scene, this.camera);
+
+    // Restore camera position after render
+    if (this.shakeIntensity > 0.001) {
+      this.camera.position.copy(this.originalCameraPos);
+    }
+  }
+
+  // Trigger screen shake
+  triggerShake(intensity = 0.08) {
+    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
+  }
+
+  // Trigger unit flinch animation
+  triggerFlinch(unitId, fromPos) {
+    const mesh = this.unitMeshes.get(unitId);
+    if (!mesh) return;
+    const dir = new THREE.Vector3()
+      .subVectors(mesh.position, fromPos)
+      .normalize()
+      .multiplyScalar(0.12);
+    dir.y = 0;
+    this.unitFlinches.set(unitId, {
+      startTime: performance.now(),
+      originalPos: mesh.position.clone(),
+      offset: dir,
+      duration: 200
+    });
+  }
+
+  // Spawn floating damage number
+  spawnDamageNumber(worldPos, damage, isCounter = false) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 32;
+    const ctx = canvas.getContext('2d');
+    ctx.font = 'bold 24px system-ui';
+    ctx.fillStyle = isCounter ? '#ff8866' : '#ffd166';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 3;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const text = `-${damage}`;
+    ctx.strokeText(text, 32, 16);
+    ctx.fillText(text, 32, 16);
+
+    const texture = new THREE.CanvasTexture(canvas);
+    const material = new THREE.SpriteMaterial({ map: texture, transparent: true });
+    const sprite = new THREE.Sprite(material);
+    sprite.scale.set(0.5, 0.25, 1);
+    sprite.position.copy(worldPos);
+    sprite.position.y += 0.4;
+
+    this.vfxGroup.add(sprite);
+    this.damageNumbers.push({
+      sprite,
+      life: 0.8,
+      vel: new THREE.Vector3((Math.random() - 0.5) * 0.3, 1.2, (Math.random() - 0.5) * 0.3)
+    });
+  }
+
+  // Spawn muzzle flash effect
+  spawnMuzzleFlash(worldPos, targetPos) {
+    const group = new THREE.Group();
+    const dir = new THREE.Vector3().subVectors(targetPos, worldPos).normalize();
+
+    // Flash cone
+    const flash = new THREE.Mesh(
+      new THREE.ConeGeometry(0.08, 0.25, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffdd44, transparent: true, opacity: 0.9 })
+    );
+    const flashPos = worldPos.clone().addScaledVector(dir, 0.2);
+    flash.position.copy(flashPos);
+    flash.lookAt(targetPos);
+    flash.rotateX(Math.PI / 2);
+    group.add(flash);
+
+    // Small spark particles
+    for (let i = 0; i < 4; i++) {
+      const spark = new THREE.Mesh(
+        new THREE.SphereGeometry(0.02, 6, 4),
+        new THREE.MeshBasicMaterial({ color: 0xffaa00, transparent: true, opacity: 0.8 })
+      );
+      spark.position.copy(flashPos);
+      spark.userData.vel = new THREE.Vector3(
+        (Math.random() - 0.5) * 2,
+        Math.random() * 1.5,
+        (Math.random() - 0.5) * 2
+      );
+      group.add(spark);
+    }
+
+    group.position.set(0, 0, 0);
+    this.vfxGroup.add(group);
+    this.vfx.push({ mesh: group, life: 0.15, isMuzzleFlash: true, flash });
   }
 }
 
@@ -2060,19 +2390,23 @@ class UI {
     this.modalTitle.textContent = title;
     this.modalContent.innerHTML = html;
     this.modalBackdrop.style.display = "flex";
+    // Force reflow before adding class for animation
+    this.modalBackdrop.offsetHeight;
+    this.modalBackdrop.classList.add("visible");
   }
   hideModal(){
-    this.modalBackdrop.style.display = "none";
+    this.modalBackdrop.classList.remove("visible");
+    setTimeout(() => { this.modalBackdrop.style.display = "none"; }, 250);
   }
 
   showTooltip(x,y, html){
-    this.tooltip.style.display="block";
     this.tooltip.style.left = `${x}px`;
     this.tooltip.style.top = `${y}px`;
     this.tooltip.innerHTML = html;
+    this.tooltip.classList.add("visible");
   }
   hideTooltip(){
-    this.tooltip.style.display="none";
+    this.tooltip.classList.remove("visible");
   }
 
   renderFront(progress, onStartMission, onContinueAutosave, hasAutosave){
@@ -2141,8 +2475,16 @@ class UI {
 
   renderHUD(state, selection, canUndo){
     this.turnNum.textContent = String(state.turn);
+    const sideChanged = this._lastSide !== undefined && this._lastSide !== state.side;
+    this._lastSide = state.side;
     this.turnSide.textContent = TEAM_NAME[state.side];
     this.turnSide.style.color = state.side===TEAM.PLAYER ? "#bfe0ff" : "#ffd0d6";
+    // Pulse animation on turn change
+    if (sideChanged) {
+      this.turnSide.classList.remove("turn-pulse");
+      this.turnSide.offsetHeight; // force reflow
+      this.turnSide.classList.add("turn-pulse");
+    }
     this.fundsText.textContent = formatFunds(state.funds[state.side]);
     this.objectiveText.textContent = state.objective;
 
@@ -3103,15 +3445,45 @@ class GameController {
     if (this.state.side!==attacker.team) return;
     if (attacker.spent) return;
 
+    // Get world positions for VFX
+    const attackerPos = this.renderer.worldPosForTile(this.state, attacker.q, attacker.r);
+    const targetPos = this.renderer.worldPosForTile(this.state, target.q, target.r);
+
     // perform attack
     const beforeA = attacker.hp;
     const beforeT = target.hp;
     const res = this.state.applyAttack(attacker, target);
     if (!res.ok) return;
 
-    // VFX
-    this.renderer.spawnExplosion(this.renderer.worldPosForTile(this.state, target.q, target.r), 0xffd166);
-    if (res.counter>0) this.renderer.spawnExplosion(this.renderer.worldPosForTile(this.state, attacker.q, attacker.r), 0xffaa88);
+    // Calculate damage dealt
+    const damageToTarget = beforeT - target.hp;
+    const damageToAttacker = beforeA - attacker.hp;
+
+    // Muzzle flash at attacker
+    this.renderer.spawnMuzzleFlash(attackerPos, targetPos);
+
+    // Explosion and damage number at target
+    this.renderer.spawnExplosion(targetPos, 0xffd166);
+    if (damageToTarget > 0) {
+      this.renderer.spawnDamageNumber(targetPos, damageToTarget, false);
+      this.renderer.triggerFlinch(target.id, attackerPos);
+    }
+
+    // Screen shake for heavy damage
+    if (damageToTarget >= 4) {
+      this.renderer.triggerShake(0.06 + damageToTarget * 0.01);
+    }
+
+    // Counter-attack effects with delay
+    if (res.counter > 0) {
+      setTimeout(() => {
+        this.renderer.spawnExplosion(attackerPos, 0xffaa88);
+        if (damageToAttacker > 0) {
+          this.renderer.spawnDamageNumber(attackerPos, damageToAttacker, true);
+          this.renderer.triggerFlinch(attacker.id, targetPos);
+        }
+      }, 150);
+    }
 
     attacker.attacked = true;
     attacker.spent = true;
