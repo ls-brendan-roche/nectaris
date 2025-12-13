@@ -1051,6 +1051,7 @@ const UnitAbilities = {
         const dist = hexDistance(unit, enemy);
         if (dist <= 3) {
           enemy.spotted = state.turn + 1;  // Spotted for 2 turns
+          enemy.spottedBy = unit.id;  // Track which RECON spotted this enemy
           spotted++;
         }
       }
@@ -1522,9 +1523,10 @@ class GameState {
     this.owners = new Map(obj.owners||[]);
     this.capture = new Map(obj.capture||[]);
     this.units = obj.units||[];
-    // Backward compatibility: ensure movementUsed exists on all units
+    // Backward compatibility: ensure new properties exist on all units
     for (const u of this.units) {
       if (u.movementUsed === undefined) u.movementUsed = 0;
+      if (u.spottedBy === undefined) u.spottedBy = null;
     }
     this.nextUnitId = obj.nextUnitId||1;
     this.turn = obj.turn||1;
@@ -1593,6 +1595,7 @@ class GameState {
       dugIn: false,
       tempDefBonus: 0,
       spotted: 0,  // Turn when spotted status expires
+      spottedBy: null,  // ID of RECON that spotted this unit
       barrage: false,
       barragePenalty: 1.0,
       barrageUsed: false,  // Track if first barrage shot used
@@ -1608,6 +1611,19 @@ class GameState {
   }
 
   cleanupDeadUnits() {
+    // Clear spotted status from enemies when their spotting RECON dies
+    const deadRecons = this.units.filter(u => u.hp <= 0 && u.type === "RECON");
+    for (const recon of deadRecons) {
+      // Find all enemies that were spotted by this RECON
+      for (const enemy of this.units) {
+        if (enemy.spottedBy === recon.id) {
+          enemy.spotted = 0;
+          enemy.spottedBy = null;
+          this.addLog(`Enemy ${UnitTypes[enemy.type].name}#${enemy.id} no longer spotted (RECON destroyed).`, "info");
+        }
+      }
+    }
+
     // Remove dead units from array to prevent memory accumulation
     this.units = this.units.filter(u => u.hp > 0);
   }
@@ -2151,6 +2167,10 @@ class GameState {
     if (counter > 0) {
       msg += ` (counter ${counter}`;
       if (counterCrit) msg += ` CRIT!`;
+      // Show counter-attack modifiers (symmetrical bonuses)
+      if (counterResult.modifiers?.tags && counterResult.modifiers.tags.length > 0) {
+        msg += ` [${counterResult.modifiers.tags.join(", ")}]`;
+      }
       msg += `)`;
     }
     if (killed) msg += ` — destroyed!`;
@@ -5304,6 +5324,7 @@ class ThreatMap {
   // Get total threat to a hypothetical position (for move planning)
   getPositionalThreat(q, r, unitType) {
     // Calculate threat if a unit of given type were at this position
+    // FIXED: Sum threats from all enemies, not just max
     const state = this.state;
     const enemies = state.enemyOf(this.forTeam);
     let totalThreat = 0;
@@ -5314,16 +5335,18 @@ class ThreatMap {
       const reach = state.computeReachable(enemyForCalc);
       const ut = UnitTypes[enemy.type];
 
+      let bestDamageFromThisEnemy = 0;
       for (const tile of reach.tiles) {
         const dist = hexDistance(tile, { q, r });
         if (dist >= ut.minR && dist <= ut.maxR) {
           // Create a mock unit to calculate damage
           const mockUnit = { type: unitType, hp: 10, q, r, team: this.forTeam };
           const preview = state.computeDamage(enemy, mockUnit, tile, { preview: true });
-          totalThreat = Math.max(totalThreat, preview.expected);
-          break; // Only count best attack position per enemy
+          bestDamageFromThisEnemy = Math.max(bestDamageFromThisEnemy, preview.expected);
         }
       }
+      // Sum the best attack from each enemy (not max across all enemies)
+      totalThreat += bestDamageFromThisEnemy;
     }
     return totalThreat;
   }
@@ -6623,6 +6646,7 @@ class AIController {
   }
 
   // Move units off AI-owned factories so production can happen
+  // FIXED: Use global scoring to avoid greedy suboptimal moves
   async clearFactoriesForProduction(renderer, ui, controller) {
     const state = this.state;
     const team = TEAM.AI;
@@ -6630,7 +6654,8 @@ class AIController {
     // Only clear if we have funds to build something
     if (state.funds[team] < 1000) return;
 
-    // Find AI-owned factories with movable units on them
+    // Phase 1: Collect all units on factories that need to move
+    const unitsToMove = [];
     for (const [key, terrain] of state.grid.entries()) {
       const coords = parseKeyQR(key);
       if (!coords) continue;
@@ -6640,22 +6665,25 @@ class AIController {
 
       const unit = state.unitAt(q, r);
       if (!unit || unit.spent || unit.team !== team) continue;
+      unitsToMove.push({ unit, fromQ: q, fromR: r });
+    }
 
-      // Find best adjacent tile to move to
+    if (unitsToMove.length === 0) return;
+
+    // Phase 2: Build all possible (unit, tile, score, path) options
+    const allOptions = [];
+    for (const { unit, fromQ, fromR } of unitsToMove) {
       const reach = state.computeReachable(unit);
-      let bestTile = null;
-      let bestScore = -Infinity;
-      let bestPath = null;
 
       for (const tile of reach.tiles) {
-        if (tile.q === q && tile.r === r) continue;  // Skip staying in place
+        if (tile.q === fromQ && tile.r === fromR) continue;  // Skip staying in place
         if (state.unitAt(tile.q, tile.r)) continue;  // Skip occupied tiles
 
         // Score: prefer defensive terrain, stay close, avoid other factories
         const terrDef = TerrainTypes[state.tAt(tile.q, tile.r)]?.def ?? 0;
         let score = terrDef * 2;
 
-        const dist = hexDistance(tile, { q, r });
+        const dist = hexDistance(tile, { q: fromQ, r: fromR });
         if (dist === 1) score += 3;  // Prefer adjacent tiles
 
         // Avoid blocking other owned factories
@@ -6664,21 +6692,45 @@ class AIController {
           score -= 10;
         }
 
-        if (score > bestScore) {
-          bestScore = score;
-          bestTile = tile;
-          bestPath = state.reconstructPath(reach.prev, { q, r }, tile);
-        }
-      }
+        // Bonus for unit value (high-value units get priority for good tiles)
+        score += UnitTypes[unit.type].value * 0.5;
 
-      if (bestTile) {
-        await controller.execMove(unit, bestTile, bestPath, true);
-        unit.spent = true;
-        saveAutosave(state.toSave());
-        ui.renderHUD(state, controller.selection, controller.canUndo());
-        renderer.syncUnits(state);
-        await controller.delay(180);
+        const path = state.reconstructPath(reach.prev, { q: fromQ, r: fromR }, tile);
+        allOptions.push({ unit, tile, score, path, fromQ, fromR });
       }
+    }
+
+    // Phase 3: Sort by score (best moves first) and assign greedily
+    allOptions.sort((a, b) => b.score - a.score);
+
+    const assignedUnits = new Set();
+    const claimedTiles = new Set();
+    const assignments = [];
+
+    for (const opt of allOptions) {
+      const unitKey = opt.unit.id;
+      const tileKey = keyQR(opt.tile.q, opt.tile.r);
+
+      // Skip if unit already assigned or tile already claimed
+      if (assignedUnits.has(unitKey)) continue;
+      if (claimedTiles.has(tileKey)) continue;
+
+      assignedUnits.add(unitKey);
+      claimedTiles.add(tileKey);
+      assignments.push(opt);
+
+      // Stop once all units assigned
+      if (assignments.length >= unitsToMove.length) break;
+    }
+
+    // Phase 4: Execute the moves
+    for (const { unit, tile, path } of assignments) {
+      await controller.execMove(unit, tile, path, true);
+      unit.spent = true;
+      saveAutosave(state.toSave());
+      ui.renderHUD(state, controller.selection, controller.canUndo());
+      renderer.syncUnits(state);
+      await controller.delay(180);
     }
   }
 
@@ -7045,11 +7097,15 @@ class AIController {
       let priority = UnitTypes[enemy.type].value;
 
       // Massive boost for enemies capturing our tiles
+      // FIXED: Weight by capture progress (0-10, higher = more urgent)
       if (capturingEnemies.has(enemy.id)) {
         const captureInfo = capturingEnemies.get(enemy.id);
-        priority += 100;  // Base capture interrupt priority
-        if (captureInfo.kind === "hq") priority += 200;  // HQ capture is critical
-        else if (captureInfo.kind === "factory") priority += 50;
+        // Scale priority by how close they are to completing capture
+        // progress 2 = just started (low urgency), progress 8 = almost done (high urgency)
+        const progressMultiplier = 0.5 + (captureInfo.progress / 10) * 1.5;  // 0.5x to 2x
+        const baseBoost = captureInfo.kind === "hq" ? 300 :
+                          captureInfo.kind === "factory" ? 150 : 100;
+        priority += Math.floor(baseBoost * progressMultiplier);
       }
 
       // Boost for wounded enemies we can kill
@@ -7237,14 +7293,12 @@ class AIController {
         const dmg = Math.min(preview.expected, simulatedEnemyHp);  // Can't deal more than remaining HP
 
         // Calculate counter damage (enemy counters at their CURRENT simulated HP)
-        // Counter damage scales with enemy HP, so it decreases as enemy takes damage
+        // FIXED: Use simulated enemy object with adjusted HP for accurate calculation
         if (ut.direct) {
-          // Simulate enemy at reduced HP for counter calculation
-          // Floor at 0.3 to avoid underestimating counter damage when enemy is nearly dead
-          const counterScale = Math.max(0.3, simulatedEnemyHp / 10);
-          const baseCounterPreview = state.computeCounterDamage(atk.unit, enemy, atk.tile, { preview: true });
-          // Scale counter damage by enemy's remaining HP ratio
-          const counterDmg = (baseCounterPreview.expected || 0) * counterScale / (enemy.hp / 10);
+          // Create mock enemy with simulated HP for accurate counter calculation
+          const simulatedEnemy = { ...enemy, hp: Math.max(1, Math.round(simulatedEnemyHp)) };
+          const counterPreview = state.computeCounterDamage(atk.unit, simulatedEnemy, atk.tile, { preview: true });
+          const counterDmg = counterPreview.expected || 0;
 
           // Track losses
           if (counterDmg >= atk.unit.hp) {
@@ -8098,14 +8152,32 @@ class AIController {
         // Can reach HQ this turn
         turnsToReach = 1;
       } else {
-        // Estimate based on closest reachable tile to HQ
+        // FIXED: Estimate with terrain cost factor instead of just hex distance
+        // Find closest reachable tile to HQ and calculate remaining path cost
         let minDist = Infinity;
+        let totalTerrainCost = 0;
+        let tileCount = 0;
+
         for (const tile of reach.tiles) {
           const d = hexDistance(tile, aiHQ);
-          minDist = Math.min(minDist, d);
+          if (d < minDist) {
+            minDist = d;
+          }
+          // Sample terrain costs around the path
+          const terrCost = state.movementCost(u.type, state.tAt(tile.q, tile.r));
+          if (isFinite(terrCost)) {
+            totalTerrainCost += terrCost;
+            tileCount++;
+          }
         }
+
+        // Average terrain cost factor (typically 1.0-2.0, default 1.0 if no samples)
+        const avgTerrainCost = tileCount > 0 ? totalTerrainCost / tileCount : 1.0;
+
         const moveRange = UnitTypes.INF.move;
-        turnsToReach = 1 + Math.ceil(minDist / moveRange);
+        // Apply terrain cost factor to distance estimate
+        const effectiveDist = minDist * Math.min(avgTerrainCost, 1.5);
+        turnsToReach = 1 + Math.ceil(effectiveDist / moveRange);
       }
 
       if (turnsToReach < minTurns) {
