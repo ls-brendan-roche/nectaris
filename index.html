@@ -368,6 +368,7 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;">
             <button class="btn small" id="btnCenter">Center</button>
             <button class="btn small" id="btnWait">Wait</button>
+            <button class="btn small" id="btnAbility" style="display:none;" title="">Ability</button>
             <button class="btn small" id="btnProduce" style="display:none;">Produce</button>
           </div>
 
@@ -529,6 +530,36 @@ const MoveCost = {
   [MoveType.AIR]:   { P:1,F:1,M:1,R:1,W:1,B:1,X:1,H:1 }, // (air units omitted in roster)
 };
 
+// Combat RNG and tactical modifier constants
+const VARIANCE_MIN = 0.85;       // -15% damage floor
+const VARIANCE_MAX = 1.15;       // +15% damage ceiling
+const CRIT_CHANCE = 0.10;        // 10% crit chance (only with flanking/elevation)
+const CRIT_MULTIPLIER = 1.5;     // +50% damage on crit
+const ELEVATION_BONUS = 0.10;    // +10% when attacking from higher terrain
+
+// Flanking bonus tiers (by adjacent friendly units)
+const FLANK_BONUS = {
+  2: { bonus: 0.15, tag: "Pincer" },
+  3: { bonus: 0.25, tag: "Surrounded" },
+  4: { bonus: 0.35, tag: "Encircled" },
+};
+
+// Combined arms support ranges
+const SUPPORT_RANGE = {
+  TANK: 2, HEAVY: 2,  // Close support
+  AA: 3, ARTY: 3,     // Fire support
+  RECON: 4,           // Spotting range
+};
+
+// Combined arms synergy bonuses
+const SYNERGY_RULES = [
+  { attacker: "INF",   targetArmor: "soft",  support: ["TANK", "HEAVY"], bonus: 0.20, tag: "Armor Support" },
+  { attacker: "TANK",  targetArmor: "heavy", support: ["AA"],            bonus: 0.25, tag: "AA Assist" },
+  { attacker: "HEAVY", targetArmor: "heavy", support: ["AA"],            bonus: 0.25, tag: "AA Assist" },
+  { attacker: "ARTY",  targetArmor: null,    support: ["RECON"],         bonus: 0.15, tag: "Spotted" },
+  { attacker: "AA",    targetArmor: "heavy", support: ["ARTY"],          bonus: 0.20, tag: "Fire Support" },
+];
+
 const ArmorClass = { SOFT:"soft", LIGHT:"light", HEAVY:"heavy" };
 
 // BaseDamageVs values are tuned for “classic-feel” trades (deterministic).
@@ -579,6 +610,68 @@ const UnitTypes = {
 };
 
 const ProduceList = ["INF","RECON","TANK","ARTY","AA","HEAVY"];
+
+// Unit special abilities (cooldown-based)
+const UnitAbilities = {
+  INF: {
+    name: "Dig In",
+    description: "Forfeit movement to gain +2 terrain defense this turn",
+    cooldown: 2,
+    canUse: (unit, state) => !unit.spent && !unit.dugIn,
+    execute: (unit, state) => {
+      unit.dugIn = true;
+      unit.tempDefBonus = 2;
+      unit.spent = true;  // Can't move after digging in
+      state.addLog(`${UnitTypes[unit.type].name}#${unit.id} digs in! (+2 def)`, "info");
+      return true;
+    }
+  },
+  RECON: {
+    name: "Spot",
+    description: "Mark enemies in 3-hex radius for +20% artillery damage",
+    cooldown: 3,
+    canUse: (unit, state) => !unit.spent && !unit.attacked,
+    execute: (unit, state) => {
+      // Mark all enemies within 3 hexes as spotted
+      const enemies = state.enemyOf(unit.team).filter(e => e.hp > 0);
+      let spotted = 0;
+      for (const enemy of enemies) {
+        const dist = hexDistance(unit, enemy);
+        if (dist <= 3) {
+          enemy.spotted = state.turn + 2;  // Spotted for 2 turns
+          spotted++;
+        }
+      }
+      unit.spent = true;
+      unit.attacked = true;
+      state.addLog(`${UnitTypes[unit.type].name}#${unit.id} spots ${spotted} enemies!`, "info");
+      return true;
+    }
+  },
+  ARTY: {
+    name: "Barrage",
+    description: "Fire twice this turn at -30% damage per shot",
+    cooldown: 4,
+    canUse: (unit, state) => !unit.spent && !unit.attacked && !unit.barrage,
+    execute: (unit, state) => {
+      unit.barrage = true;
+      unit.barragePenalty = 0.7;  // -30% damage
+      state.addLog(`${UnitTypes[unit.type].name}#${unit.id} prepares barrage!`, "info");
+      return true;
+    }
+  },
+  HEAVY: {
+    name: "Overrun",
+    description: "Move through enemy infantry, dealing 3 damage",
+    cooldown: 4,
+    canUse: (unit, state) => !unit.spent,
+    execute: (unit, state) => {
+      unit.overrun = true;
+      state.addLog(`${UnitTypes[unit.type].name}#${unit.id} prepares to overrun!`, "info");
+      return true;
+    }
+  }
+};
 
 function makeMission({id, name, desc, size=16, rows, props, player, ai, funds, aiParams, objective}) {
   return { id,name,desc,size,rows,props,player,ai,funds,aiParams,objective };
@@ -1082,6 +1175,16 @@ class GameState {
       movedFrom: null,
       attacked: false,
       movementUsed: 0,
+      // Ability system
+      abilityCooldown: 0,
+      // Temporary ability states (reset each turn)
+      dugIn: false,
+      tempDefBonus: 0,
+      spotted: 0,  // Turn when spotted status expires
+      barrage: false,
+      barragePenalty: 1.0,
+      barrageUsed: false,  // Track if first barrage shot used
+      overrun: false,
     };
     this.units.push(u);
     return u;
@@ -1217,6 +1320,17 @@ class GameState {
       u.movedFrom = null;
       u.attacked = false;
       u.movementUsed = 0;
+
+      // Reset ability states
+      u.dugIn = false;
+      u.tempDefBonus = 0;
+      u.barrage = false;
+      u.barragePenalty = 1.0;
+      u.barrageUsed = false;
+      u.overrun = false;
+
+      // Decrement ability cooldown
+      if (u.abilityCooldown > 0) u.abilityCooldown--;
 
       // Healing: check if unit is on friendly healing terrain
       const terrain = this.tAt(u.q, u.r);
@@ -1362,35 +1476,218 @@ class GameState {
     return d>=ut.minR && d<=ut.maxR;
   }
 
-  computeDamage(attacker, target, attackerPos=null){
+  computeDamage(attacker, target, attackerPos=null, options={}){
     const a=attacker, t=target;
     const ua=UnitTypes[a.type];
-    if (!ua) { console.warn(`Unknown unit type: ${a.type}`); return 0; }
+    if (!ua) {
+      console.warn(`Unknown unit type: ${a.type}`);
+      return options.preview ? {min:0,max:0,expected:0,modifiers:{}} : {damage:0,isCrit:false,modifiers:{}};
+    }
     const ut=UnitTypes[t.type];
-    if (!ut) { console.warn(`Unknown unit type: ${t.type}`); return 0; }
+    if (!ut) {
+      console.warn(`Unknown unit type: ${t.type}`);
+      return options.preview ? {min:0,max:0,expected:0,modifiers:{}} : {damage:0,isCrit:false,modifiers:{}};
+    }
     const armor = ut.armor;
     const base = ua.baseDamageVs[armor] ?? 0;
 
     const pos=attackerPos || {q:a.q, r:a.r};
-    const terrDef = TerrainTypes[this.tAt(t.q, t.r)]?.def ?? 0;
+    // Apply dig-in bonus to terrain defense
+    const baseTerDef = TerrainTypes[this.tAt(t.q, t.r)]?.def ?? 0;
+    const terrDef = baseTerDef + (t.tempDefBonus || 0);
     const hpScale = (a.hp / 10);
     const defScale = (1 - DEFENSE_SCALE_FACTOR*terrDef);
-    const rawDmg = base * hpScale * defScale;
-    // Ensure minimum 1 damage when attacking (prevents HP=1 units dealing 0 damage)
-    const dmg = base > 0 ? Math.max(1, Math.floor(rawDmg)) : 0;
-    return clamp(dmg, 0, 10);
+
+    // Apply tactical modifiers (flanking, combined arms, elevation)
+    const modifiers = this.computeTacticalModifiers(a, t, pos);
+
+    // Apply ability bonuses
+    let abilityMult = 1.0;
+    const abilityTags = [];
+
+    // Spotted bonus: ARTY gets +20% vs spotted targets
+    if (a.type === "ARTY" && t.spotted && t.spotted >= this.turn) {
+      abilityMult *= 1.20;
+      abilityTags.push("Spotted");
+    }
+
+    // Barrage penalty: -30% damage per shot
+    if (a.barrage && a.barragePenalty) {
+      abilityMult *= a.barragePenalty;
+      abilityTags.push("Barrage");
+    }
+
+    // Add ability tags to modifiers
+    if (abilityTags.length > 0) {
+      modifiers.tags = [...(modifiers.tags || []), ...abilityTags];
+    }
+
+    const modifiedBase = base * hpScale * defScale * modifiers.total * abilityMult;
+
+    if (options.preview) {
+      // Preview mode: return damage range for UI
+      const minRaw = modifiedBase * VARIANCE_MIN;
+      const maxRaw = modifiedBase * VARIANCE_MAX;
+      // If can crit, max includes crit multiplier
+      const maxWithCrit = modifiers.canCrit ? maxRaw * CRIT_MULTIPLIER : maxRaw;
+
+      return {
+        min: base > 0 ? clamp(Math.max(1, Math.floor(minRaw)), 0, 10) : 0,
+        max: base > 0 ? clamp(Math.max(1, Math.floor(maxWithCrit)), 0, 10) : 0,
+        expected: base > 0 ? clamp(Math.max(1, Math.floor(modifiedBase)), 0, 10) : 0,
+        modifiers,
+      };
+    }
+
+    // Actual damage roll with RNG
+    let varianceMult = VARIANCE_MIN + Math.random() * (VARIANCE_MAX - VARIANCE_MIN);
+    let isCrit = false;
+
+    // Critical hit check (only possible with flanking or elevation advantage)
+    if (modifiers.canCrit && Math.random() < CRIT_CHANCE) {
+      isCrit = true;
+      varianceMult *= CRIT_MULTIPLIER;
+    }
+
+    const finalDmg = modifiedBase * varianceMult;
+    const dmg = base > 0 ? Math.max(1, Math.floor(finalDmg)) : 0;
+
+    return {
+      damage: clamp(dmg, 0, 10),
+      isCrit,
+      modifiers,
+    };
   }
 
-  computeCounterDamage(attacker, target, attackerPos=null){
+  computeCounterDamage(attacker, target, attackerPos=null, options={}){
     // counter only if target is direct-fire and can reach attacker tile from its tile
     const ua=UnitTypes[target.type];
-    if (!ua.direct || ua.minR>1) return 0;
+    if (!ua.direct || ua.minR>1) return options.preview ? {min:0,max:0,expected:0,modifiers:{}} : 0;
     const pos=attackerPos || {q:attacker.q, r:attacker.r};
     const d = hexDistance({q:target.q, r:target.r}, pos);
-    if (d<ua.minR || d>ua.maxR) return 0;
+    if (d<ua.minR || d>ua.maxR) return options.preview ? {min:0,max:0,expected:0,modifiers:{}} : 0;
     // Indirect units never counter (already filtered by direct/minR)
     // Compute damage with roles swapped
-    return this.computeDamage(target, attacker, {q:target.q, r:target.r});
+    return this.computeDamage(target, attacker, {q:target.q, r:target.r}, options);
+  }
+
+  // Compute flanking bonus based on friendly units adjacent to target
+  computeFlankingBonus(attacker, target, attackerPos=null){
+    const pos = attackerPos || { q: attacker.q, r: attacker.r };
+    const targetNeighbors = hexNeighbors(target.q, target.r);
+    const attackerKey = keyQR(pos.q, pos.r);
+
+    let adjacentAllies = 0;
+    for (const n of targetNeighbors) {
+      if (!this.inBounds(n.q, n.r)) continue;
+      const key = keyQR(n.q, n.r);
+
+      // Count attacker's intended position
+      if (key === attackerKey) {
+        adjacentAllies++;
+        continue;
+      }
+
+      // Count other friendly units adjacent to target
+      const unit = this.unitAt(n.q, n.r);
+      if (unit && unit.team === attacker.team && unit.hp > 0 && unit.id !== attacker.id) {
+        adjacentAllies++;
+      }
+    }
+
+    // Find highest applicable bonus tier
+    let result = { bonus: 0, tag: null };
+    for (const threshold of [4, 3, 2]) {
+      if (adjacentAllies >= threshold && FLANK_BONUS[threshold]) {
+        result = FLANK_BONUS[threshold];
+        break;
+      }
+    }
+    return result;
+  }
+
+  // Compute combined arms synergy bonus
+  computeCombinedArmsBonus(attacker, target, attackerPos=null){
+    const pos = attackerPos || { q: attacker.q, r: attacker.r };
+    const attackerType = attacker.type;
+    const targetArmor = UnitTypes[target.type].armor;
+
+    // Find all friendly units that could provide support
+    const allies = this.unitsOf(attacker.team).filter(u =>
+      u.id !== attacker.id && u.hp > 0
+    );
+
+    // Check which support types are in range
+    const supportInRange = new Set();
+    for (const ally of allies) {
+      const range = SUPPORT_RANGE[ally.type];
+      if (!range) continue;
+      const dist = hexDistance(pos, { q: ally.q, r: ally.r });
+      if (dist <= range) {
+        supportInRange.add(ally.type);
+      }
+    }
+
+    // Find applicable synergy rules
+    let totalBonus = 0;
+    const tags = [];
+
+    for (const rule of SYNERGY_RULES) {
+      if (rule.attacker !== attackerType) continue;
+      if (rule.targetArmor !== null && rule.targetArmor !== targetArmor) continue;
+
+      // Check if any required support type is in range
+      const hasSupport = rule.support.some(s => supportInRange.has(s));
+      if (hasSupport) {
+        totalBonus += rule.bonus;
+        tags.push(rule.tag);
+      }
+    }
+
+    return { bonus: totalBonus, tags, hasBonus: totalBonus > 0 };
+  }
+
+  // Compute elevation bonus (attacking from higher terrain)
+  computeElevationBonus(attacker, target, attackerPos=null){
+    const pos = attackerPos || { q: attacker.q, r: attacker.r };
+    const attackerTerrain = TerrainTypes[this.tAt(pos.q, pos.r)];
+    const targetTerrain = TerrainTypes[this.tAt(target.q, target.r)];
+    const attackerDef = attackerTerrain?.def ?? 0;
+    const targetDef = targetTerrain?.def ?? 0;
+
+    // Bonus when attacking from higher defense terrain (elevation advantage)
+    if (attackerDef > targetDef) {
+      return { bonus: ELEVATION_BONUS, tag: "High Ground" };
+    }
+    return { bonus: 0, tag: null };
+  }
+
+  // Unified tactical modifiers calculation
+  computeTacticalModifiers(attacker, target, attackerPos=null){
+    const flanking = this.computeFlankingBonus(attacker, target, attackerPos);
+    const combinedArms = this.computeCombinedArmsBonus(attacker, target, attackerPos);
+    const elevation = this.computeElevationBonus(attacker, target, attackerPos);
+
+    const totalBonus = flanking.bonus + combinedArms.bonus + elevation.bonus;
+    const tags = [];
+    if (flanking.tag) tags.push(flanking.tag);
+    if (combinedArms.tags) tags.push(...combinedArms.tags);
+    if (elevation.tag) tags.push(elevation.tag);
+
+    return {
+      flanking: flanking.bonus,
+      flankingTag: flanking.tag,
+      combinedArms: combinedArms.bonus,
+      combinedArmsTags: combinedArms.tags,
+      elevation: elevation.bonus,
+      elevationTag: elevation.tag,
+      total: 1 + totalBonus,
+      tags,
+      hasFlanking: flanking.bonus > 0,
+      hasCombinedArms: combinedArms.bonus > 0,
+      hasElevation: elevation.bonus > 0,
+      canCrit: flanking.bonus > 0 || elevation.bonus > 0,
+    };
   }
 
   applyAttack(attacker, target, attackerPos=null){
@@ -1398,25 +1695,42 @@ class GameState {
     const pos=attackerPos || {q:attacker.q, r:attacker.r};
     if (!this.canAttack(attacker,target,pos)) return {ok:false};
 
-    const out = this.computeDamage(attacker, target, pos);
+    const result = this.computeDamage(attacker, target, pos);
+    const out = result.damage;
+    const isCrit = result.isCrit;
+    const modifiers = result.modifiers;
 
     target.hp = Math.round(clamp(target.hp - out, 0, 10));  // Ensure integer HP
     let killed = target.hp===0;
 
     // Counter if target survived - calculate AFTER damage so defender counters with wounded HP
-    const counter = (!killed && UnitTypes[attacker.type].direct)
+    const counterResult = (!killed && UnitTypes[attacker.type].direct)
       ? this.computeCounterDamage(attacker, target, pos)
-      : 0;
+      : {damage:0, isCrit:false, modifiers:{}};
+    const counter = counterResult.damage || 0;
+    const counterCrit = counterResult.isCrit || false;
+
     if (counter > 0) {
       attacker.hp = Math.round(clamp(attacker.hp - counter, 0, 10));  // Ensure integer HP
     }
+
+    // Build log message with modifier info
     const aName = `${TEAM_NAME[attacker.team]} ${UnitTypes[attacker.type].name}#${attacker.id}`;
     const tName = `${TEAM_NAME[target.team]} ${UnitTypes[target.type].name}#${target.id}`;
+
     let msg = `${aName} attacked ${tName} for ${out} damage`;
-    if (counter>0) msg += ` (counter ${counter})`;
+    if (isCrit) msg += ` CRIT!`;
+    if (modifiers.tags && modifiers.tags.length > 0) {
+      msg += ` [${modifiers.tags.join(", ")}]`;
+    }
+    if (counter > 0) {
+      msg += ` (counter ${counter}`;
+      if (counterCrit) msg += ` CRIT!`;
+      msg += `)`;
+    }
     if (killed) msg += ` — destroyed!`;
-    if (attacker.hp===0) msg += ` Attacker destroyed by counter!`;
-    this.addLog(msg, killed? "good":"info");
+    if (attacker.hp === 0) msg += ` Attacker destroyed by counter!`;
+    this.addLog(msg, killed ? "good" : (isCrit ? "good" : "info"));
 
     // clean up dead
     if (target.hp===0){
@@ -1426,7 +1740,7 @@ class GameState {
       // dead
     }
     this.checkGameOver();
-    return {ok:true, out, counter, killed, attackerDied: attacker.hp===0};
+    return {ok:true, out, counter, killed, attackerDied: attacker.hp===0, isCrit, counterCrit, modifiers};
   }
 
   applyCaptureIfAny(unit){
@@ -3932,33 +4246,47 @@ class Renderer3D {
   }
 
   // Spawn floating damage number
-  spawnDamageNumber(worldPos, damage, isCounter = false) {
+  spawnDamageNumber(worldPos, damage, isCounter = false, isCrit = false) {
     const canvas = document.createElement('canvas');
-    canvas.width = 64;
-    canvas.height = 32;
+    canvas.width = isCrit ? 96 : 64;
+    canvas.height = isCrit ? 48 : 32;
     const ctx = canvas.getContext('2d');
-    ctx.font = 'bold 24px system-ui';
-    ctx.fillStyle = isCounter ? '#ff8866' : '#ffd166';
-    ctx.strokeStyle = '#000';
-    ctx.lineWidth = 3;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const text = `-${damage}`;
-    ctx.strokeText(text, 32, 16);
-    ctx.fillText(text, 32, 16);
+
+    // Crit text styling - bigger, red, with "CRIT!" label
+    if (isCrit) {
+      ctx.font = 'bold 28px system-ui';
+      ctx.fillStyle = '#ff4444';
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 4;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const text = `CRIT! -${damage}`;
+      ctx.strokeText(text, 48, 24);
+      ctx.fillText(text, 48, 24);
+    } else {
+      ctx.font = 'bold 24px system-ui';
+      ctx.fillStyle = isCounter ? '#ff8866' : '#ffd166';
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 3;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const text = `-${damage}`;
+      ctx.strokeText(text, 32, 16);
+      ctx.fillText(text, 32, 16);
+    }
 
     const texture = new THREE.CanvasTexture(canvas);
     const material = new THREE.SpriteMaterial({ map: texture, transparent: true });
     const sprite = new THREE.Sprite(material);
-    sprite.scale.set(0.5, 0.25, 1);
+    sprite.scale.set(isCrit ? 0.75 : 0.5, isCrit ? 0.375 : 0.25, 1);
     sprite.position.copy(worldPos);
     sprite.position.y += 0.4;
 
     this.vfxGroup.add(sprite);
     this.damageNumbers.push({
       sprite,
-      life: 0.8,
-      vel: new THREE.Vector3((Math.random() - 0.5) * 0.3, 1.2, (Math.random() - 0.5) * 0.3)
+      life: isCrit ? 1.0 : 0.8,  // Crits last longer
+      vel: new THREE.Vector3((Math.random() - 0.5) * 0.3, isCrit ? 1.5 : 1.2, (Math.random() - 0.5) * 0.3)
     });
   }
 
@@ -4068,6 +4396,7 @@ class UI {
 
     this.btnCenter = getEl("btnCenter");
     this.btnWait = getEl("btnWait");
+    this.btnAbility = getEl("btnAbility");
     this.btnProduce = getEl("btnProduce");
 
     this.produceMenu = getEl("produceMenu");
@@ -4226,6 +4555,7 @@ class UI {
     this.damagePreview.style.display = "none";
     this.produceMenu.style.display = "none";
     this.btnProduce.style.display = "none";
+    this.btnAbility.style.display = "none";
 
     if (sel.kind==="unit"){
       const u=sel.unit;
@@ -4268,6 +4598,20 @@ class UI {
         this.contextLine.textContent = `Tile: ${terr.name}`;
       }
 
+      // Show ability button if unit has ability and is player-controlled
+      const ability = UnitAbilities[u.type];
+      if (ability && u.team === TEAM.PLAYER && state.side === TEAM.PLAYER) {
+        this.btnAbility.style.display = "inline-block";
+        const canUse = ability.canUse(u, state) && u.abilityCooldown === 0;
+        this.btnAbility.disabled = !canUse;
+        if (u.abilityCooldown > 0) {
+          this.btnAbility.textContent = `${ability.name} (${u.abilityCooldown})`;
+        } else {
+          this.btnAbility.textContent = ability.name;
+        }
+        this.btnAbility.title = ability.description;
+      }
+
     } else if (sel.kind==="tile"){
       const t=TerrainTypes[state.tAt(sel.q,sel.r)];
       const owner = state.tileIsCapturable(sel.q,sel.r) ? state.tileOwner(sel.q,sel.r) : null;
@@ -4302,10 +4646,32 @@ class UI {
     }
   }
 
-  setDamagePreview(outDmg, inDmg){
+  setDamagePreview(outPreview, inPreview){
     this.damagePreview.style.display="block";
-    this.dmgOut.textContent = `Deal ${outDmg}`;
-    this.dmgIn.textContent = `Take ${inDmg}`;
+
+    // Format damage range
+    const formatRange = (p) => {
+      if (p.min === p.max) return `${p.expected}`;
+      return `${p.min}-${p.max}`;
+    };
+
+    // Build output damage text with modifiers
+    let outText = `Deal ${formatRange(outPreview)}`;
+    if (outPreview.modifiers?.canCrit) outText += `*`;  // Asterisk indicates crit potential
+
+    // Add modifier badges
+    let badges = '';
+    if (outPreview.modifiers?.tags && outPreview.modifiers.tags.length > 0) {
+      badges = ' ' + outPreview.modifiers.tags.map(t =>
+        `<span class="tag good" style="font-size:0.7em;padding:1px 4px;margin-left:2px;">${t}</span>`
+      ).join('');
+    }
+
+    this.dmgOut.innerHTML = outText + badges;
+
+    // Format counter damage
+    const inRange = formatRange(inPreview);
+    this.dmgIn.textContent = `Take ${inRange}`;
   }
   clearDamagePreview(){
     this.damagePreview.style.display="none";
@@ -4348,7 +4714,8 @@ class ThreatMap {
           // Can enemy attack ally from tile?
           const dist = hexDistance(tile, ally);
           if (dist >= ut.minR && dist <= ut.maxR) {
-            const dmg = state.computeDamage(enemy, ally, tile);
+            const preview = state.computeDamage(enemy, ally, tile, {preview:true});
+            const dmg = preview.expected;  // Use expected damage for AI calculations
             const key = keyQR(ally.q, ally.r);
 
             // Track max damage to this position
@@ -4501,6 +4868,9 @@ class AIController {
     const plan = new AITurnPlan();
     const killShotTargets = new Set();  // Track enemies targeted for kill shots
 
+    // Pre-pass: Ability usage
+    this.planAbilityUsage(threatMap, params);
+
     // Priority passes (order matters!)
     this.planKillShots(plan, threatMap, params, killShotTargets);      // 1. Finish wounded enemies
     this.planCombinedAttacks(plan, threatMap, params, killShotTargets); // 2. Focus fire coordination
@@ -4510,6 +4880,72 @@ class AIController {
     this.planAdvance(plan, threatMap, params);         // 6. Push remaining units
 
     return plan;
+  }
+
+  // Pre-pass: Use abilities strategically
+  planAbilityUsage(threatMap, params) {
+    const state = this.state;
+    const aiUnits = state.unitsOf(TEAM.AI).filter(u => u.hp > 0 && !u.spent);
+
+    for (const unit of aiUnits) {
+      const ability = UnitAbilities[unit.type];
+      if (!ability || unit.abilityCooldown > 0) continue;
+      if (!ability.canUse(unit, state)) continue;
+
+      // Decide whether to use each ability
+      switch (unit.type) {
+        case "INF": {
+          // Dig In: Use if under significant threat and not advancing
+          const threat = threatMap.getThreat(unit.q, unit.r);
+          const aiHQ = this.getAIHQ();
+          const distToHQ = hexDistance(unit, aiHQ);
+          // Dig in if: threatened heavily OR defending near HQ
+          if ((threat >= unit.hp * 0.6) || (threat > 0 && distToHQ <= 3)) {
+            ability.execute(unit, state);
+            unit.abilityCooldown = ability.cooldown;
+          }
+          break;
+        }
+        case "RECON": {
+          // Spot: Use if there are enemies nearby that artillery can hit
+          const arty = aiUnits.filter(u => u.type === "ARTY" && u.hp > 0 && !u.spent);
+          if (arty.length > 0) {
+            const enemies = state.enemyOf(TEAM.AI).filter(e => e.hp > 0);
+            const nearbyEnemies = enemies.filter(e => hexDistance(unit, e) <= 3);
+            if (nearbyEnemies.length >= 2) {
+              ability.execute(unit, state);
+              unit.abilityCooldown = ability.cooldown;
+            }
+          }
+          break;
+        }
+        case "ARTY": {
+          // Barrage: Use if there are multiple targets in range
+          const enemies = state.enemyOf(TEAM.AI).filter(e => e.hp > 0);
+          const ut = UnitTypes["ARTY"];
+          const inRange = enemies.filter(e => {
+            const dist = hexDistance(unit, e);
+            return dist >= ut.minR && dist <= ut.maxR;
+          });
+          if (inRange.length >= 2 && params.aggression >= 0.9) {
+            ability.execute(unit, state);
+            unit.abilityCooldown = ability.cooldown;
+          }
+          break;
+        }
+        case "HEAVY": {
+          // Overrun: Use if there's infantry blocking the path
+          // This is handled during movement, just activate the flag
+          const enemies = state.enemyOf(TEAM.AI).filter(e => e.type === "INF" && e.hp > 0);
+          const nearbyInf = enemies.filter(e => hexDistance(unit, e) <= 2);
+          if (nearbyInf.length > 0 && params.aggression >= 1.0) {
+            ability.execute(unit, state);
+            unit.abilityCooldown = ability.cooldown;
+          }
+          break;
+        }
+      }
+    }
   }
 
   // Pass 1: Finish off wounded enemies (kill shots)
@@ -4534,7 +4970,8 @@ class AIController {
           const dist = hexDistance(tile, target);
           if (dist < ut.minR || dist > ut.maxR) continue;
 
-          const dmg = state.computeDamage(unit, target, tile);
+          const preview = state.computeDamage(unit, target, tile, {preview:true});
+          const dmg = preview.expected;
           if (dmg >= target.hp) {
             // This is a kill shot!
             const path = state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
@@ -4590,14 +5027,22 @@ class AIController {
           const dist = hexDistance(tile, enemy);
           if (dist < ut.minR || dist > ut.maxR) continue;
 
-          const dmg = state.computeDamage(unit, enemy, tile);
-          const counter = ut.direct ? state.computeCounterDamage(unit, enemy, tile) : 0;
+          const preview = state.computeDamage(unit, enemy, tile, {preview:true});
+          const dmg = preview.expected;
+          const counterPreview = ut.direct ? state.computeCounterDamage(unit, enemy, tile, {preview:true}) : {expected:0};
+          const counter = counterPreview.expected || 0;
 
           // Skip if this would kill the attacker
           if (counter >= unit.hp) continue;
 
-          if (dmg > bestDmg) {
-            bestDmg = dmg;
+          // AI prefers positions with tactical bonuses
+          let positionScore = dmg;
+          if (preview.modifiers?.hasFlanking) positionScore += 2;
+          if (preview.modifiers?.hasCombinedArms) positionScore += 1.5;
+          if (preview.modifiers?.hasElevation) positionScore += 1;
+
+          if (positionScore > bestDmg) {
+            bestDmg = positionScore;
             bestTile = tile;
             bestPath = state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
           }
@@ -5155,6 +5600,29 @@ class GameController {
       if (!this.canProduceAt(q, r)) return;
       this.toggleProduceMenu(true);
     });
+
+    this.ui.btnAbility.addEventListener("click", ()=>{
+      if (!this.selection || this.selection.kind !== "unit") return;
+      const u = this.selection.unit;
+      if (this.state.side !== TEAM.PLAYER || u.team !== TEAM.PLAYER) return;
+
+      const ability = UnitAbilities[u.type];
+      if (!ability) return;
+      if (u.abilityCooldown > 0) return;
+      if (!ability.canUse(u, this.state)) return;
+
+      // Execute the ability
+      if (ability.execute(u, this.state)) {
+        // Set cooldown
+        u.abilityCooldown = ability.cooldown;
+        this.clearUndoSnapshot();  // Abilities are commitment actions
+        saveAutosave(this.state.toSave());
+        this.updateHighlights();
+        this.ui.renderHUD(this.state, this.selection, this.canUndo());
+        this.renderer.syncUnits(this.state);
+        if (this.state.gameOver) this.onGameOver();
+      }
+    });
   }
 
   canProduceAt(q, r){
@@ -5384,21 +5852,21 @@ class GameController {
       const a=this.selection.unit;
       const t=picked.unit;
       if (a.team===TEAM.PLAYER && t.team===TEAM.AI && !a.spent){
-        const out = this.state.canAttack(a,t) ? this.state.computeDamage(a,t) : null;
-        if (out!=null){
+        const preview = this.state.canAttack(a,t) ? this.state.computeDamage(a,t, null, {preview:true}) : null;
+        if (preview!=null){
           // Counter damage is calculated AFTER defender takes damage, so we need to
           // simulate the wounded HP to show accurate preview
-          let counter = 0;
+          let counterPreview = {min:0, max:0, expected:0, modifiers:{}};
           if (UnitTypes[a.type].direct) {
-            const woundedHP = clamp(t.hp - out, 0, 10);
+            const woundedHP = clamp(t.hp - preview.expected, 0, 10);
             if (woundedHP > 0) {
               // Counter damage is calculated with defender's wounded HP
               // Create temporary view with wounded HP for accurate preview
               const woundedTarget = { ...t, hp: woundedHP };
-              counter = this.state.computeCounterDamage(a, woundedTarget);
+              counterPreview = this.state.computeCounterDamage(a, woundedTarget, null, {preview:true});
             }
           }
-          this.ui.setDamagePreview(out, counter);
+          this.ui.setDamagePreview(preview, counterPreview);
         } else {
           this.ui.clearDamagePreview();
         }
@@ -5629,15 +6097,20 @@ class GameController {
     // Muzzle flash at attacker
     this.renderer.spawnMuzzleFlash(attackerPos, targetPos);
 
-    // Explosion and damage number at target
-    this.renderer.spawnExplosion(targetPos, 0xffd166);
+    // Explosion and damage number at target - enhanced for crits
+    const explosionColor = res.isCrit ? 0xff4444 : 0xffd166;  // Red for crits
+    const explosionIntensity = res.isCrit ? 1.5 : 1.0;
+    this.renderer.spawnExplosion(targetPos, explosionColor, explosionIntensity);
+
     if (damageToTarget > 0) {
-      this.renderer.spawnDamageNumber(targetPos, damageToTarget, false);
+      this.renderer.spawnDamageNumber(targetPos, damageToTarget, false, res.isCrit);
       this.renderer.triggerFlinch(target.id, attackerPos);
     }
 
-    // Screen shake for heavy damage
-    if (damageToTarget >= 4) {
+    // Screen shake - enhanced for crits
+    if (res.isCrit) {
+      this.renderer.triggerShake(0.15 + damageToTarget * 0.02);  // Stronger shake for crits
+    } else if (damageToTarget >= 4) {
       this.renderer.triggerShake(0.06 + damageToTarget * 0.01);
     }
 
@@ -5653,8 +6126,18 @@ class GameController {
     }
 
     attacker.attacked = true;
-    attacker.spent = true;
     attacker.movedFrom = null;
+
+    // Handle barrage ability - allows two attacks
+    if (attacker.barrage && !attacker.barrageUsed) {
+      // First barrage shot - don't mark spent, allow one more attack
+      attacker.barrageUsed = true;
+      attacker.attacked = false;  // Reset so they can attack again
+    } else {
+      // Normal attack or second barrage shot - mark spent
+      attacker.spent = true;
+      attacker.barrageUsed = false;  // Reset barrage tracking
+    }
 
     // Clear undo snapshot - attacks are final
     if (!isAI) this.clearUndoSnapshot();
