@@ -6569,6 +6569,9 @@ class AIController {
     if (state.gameOver) return;
     const params = state.mission.aiParams;
 
+    // Clear factories before production so AI can build
+    await this.clearFactoriesForProduction(renderer, ui, controller);
+
     // Phase 1: Smart production
     this.planProduction(params);
 
@@ -6617,6 +6620,66 @@ class AIController {
     saveAutosave(state.toSave());
     ui.renderHUD(state, controller.selection, controller.canUndo());
     renderer.syncUnits(state);
+  }
+
+  // Move units off AI-owned factories so production can happen
+  async clearFactoriesForProduction(renderer, ui, controller) {
+    const state = this.state;
+    const team = TEAM.AI;
+
+    // Only clear if we have funds to build something
+    if (state.funds[team] < 1000) return;
+
+    // Find AI-owned factories with movable units on them
+    for (const [key, terrain] of state.grid.entries()) {
+      const coords = parseKeyQR(key);
+      if (!coords) continue;
+      const { q, r } = coords;
+      if (state.tileKind(q, r) !== "factory") continue;
+      if (state.tileOwner(q, r) !== team) continue;
+
+      const unit = state.unitAt(q, r);
+      if (!unit || unit.spent || unit.team !== team) continue;
+
+      // Find best adjacent tile to move to
+      const reach = state.computeReachable(unit);
+      let bestTile = null;
+      let bestScore = -Infinity;
+      let bestPath = null;
+
+      for (const tile of reach.tiles) {
+        if (tile.q === q && tile.r === r) continue;  // Skip staying in place
+        if (state.unitAt(tile.q, tile.r)) continue;  // Skip occupied tiles
+
+        // Score: prefer defensive terrain, stay close, avoid other factories
+        const terrDef = TerrainTypes[state.tAt(tile.q, tile.r)]?.def ?? 0;
+        let score = terrDef * 2;
+
+        const dist = hexDistance(tile, { q, r });
+        if (dist === 1) score += 3;  // Prefer adjacent tiles
+
+        // Avoid blocking other owned factories
+        if (state.tileKind(tile.q, tile.r) === "factory" &&
+            state.tileOwner(tile.q, tile.r) === team) {
+          score -= 10;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestTile = tile;
+          bestPath = state.reconstructPath(reach.prev, { q, r }, tile);
+        }
+      }
+
+      if (bestTile) {
+        await controller.execMove(unit, bestTile, bestPath, true);
+        unit.spent = true;
+        saveAutosave(state.toSave());
+        ui.renderHUD(state, controller.selection, controller.canUndo());
+        renderer.syncUnits(state);
+        await controller.delay(180);
+      }
+    }
   }
 
   // ========== Coordinated Turn Planning ==========
