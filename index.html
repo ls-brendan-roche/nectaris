@@ -94,6 +94,9 @@
       pointer-events:none;
       display:flex; flex-direction:column; gap:10px;
     }
+    #panelBackdrop{
+      display:none;
+    }
     .panel{
       pointer-events:auto;
       background:var(--panel2);
@@ -386,6 +389,20 @@
       }
       #leftPanel.visible {
         transform: translateX(0);
+      }
+      #panelBackdrop {
+        display: block;
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.45);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.25s ease;
+        z-index: 9;
+      }
+      #panelBackdrop.visible {
+        opacity: 1;
+        pointer-events: auto;
       }
       #btnTogglePanel { display: inline-block; }
       .topbar {
@@ -823,6 +840,7 @@
 
     <div id="aiThinking"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
 
+    <div id="panelBackdrop"></div>
     <div id="leftPanel">
       <div class="panel" id="selectedPanel">
         <h3><svg viewBox="0 0 24 24"><path d="M12 3l1.5 4.5H18l-3.5 3 1.5 4.5L12 12l-4 3 1.5-4.5L6 7.5h4.5z" fill="currentColor"/></svg>Selected</h3>
@@ -5000,6 +5018,7 @@ class UI {
     this.btnTogglePanel = getEl("btnTogglePanel");
     this.leftPanel = getEl("leftPanel");
     this.panelToggleIcon = getEl("panelToggleIcon");
+    this.panelBackdrop = getEl("panelBackdrop");
 
     // AI thinking indicator
     this.aiThinking = getEl("aiThinking");
@@ -5029,6 +5048,10 @@ class UI {
   }
 
   showModal(title, html){
+    // Close panel if open (mobile UX improvement)
+    if (this.isPanelVisible()) {
+      this.hidePanel();
+    }
     this.modalTitle.textContent = title;
     this.modalContent.innerHTML = html;
     this.modalBackdrop.style.display = "flex";
@@ -5039,6 +5062,20 @@ class UI {
   hideModal(){
     this.modalBackdrop.classList.remove("visible");
     setTimeout(() => { this.modalBackdrop.style.display = "none"; }, 250);
+  }
+
+  showPanel(){
+    this.leftPanel.classList.add("visible");
+    this.panelBackdrop.classList.add("visible");
+    this.panelToggleIcon.innerHTML = '<path d="M18 6L6 18M6 6l12 12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>';
+  }
+  hidePanel(){
+    this.leftPanel.classList.remove("visible");
+    this.panelBackdrop.classList.remove("visible");
+    this.panelToggleIcon.innerHTML = '<path d="M3 6h18M3 12h18M3 18h18" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/>';
+  }
+  isPanelVisible(){
+    return this.leftPanel.classList.contains("visible");
   }
 
   showAIThinking(show){
@@ -8752,10 +8789,16 @@ class GameController {
 
     // Panel toggle for mobile (show/hide left panel)
     this.ui.btnTogglePanel.addEventListener("click", () => {
-      const isVisible = this.ui.leftPanel.classList.toggle("visible");
-      this.ui.panelToggleIcon.innerHTML = isVisible
-        ? '<path d="M18 6L6 18M6 6l12 12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'
-        : '<path d="M3 6h18M3 12h18M3 18h18" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/>';
+      if (this.ui.isPanelVisible()) {
+        this.ui.hidePanel();
+      } else {
+        this.ui.showPanel();
+      }
+    });
+
+    // Close panel when tapping backdrop (mobile)
+    this.ui.panelBackdrop.addEventListener("click", () => {
+      this.ui.hidePanel();
     });
 
     // Info button - show details modal for selected entity
@@ -8852,6 +8895,11 @@ class GameController {
     window.addEventListener("keydown", (e)=>{
       if (this.ui.modalBackdrop.style.display==="flex"){
         if (e.key==="Escape") this.ui.hideModal();
+        return;
+      }
+      // Close panel on Escape (mobile)
+      if (e.key==="Escape" && this.ui.isPanelVisible()){
+        this.ui.hidePanel();
         return;
       }
       if (this.ui.front.style.display!=="none"){
