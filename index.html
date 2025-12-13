@@ -82,6 +82,11 @@
     .btn.ghost{background:transparent}
     .btn[disabled]{opacity:.45;cursor:not-allowed}
     .btn[disabled]:active{transform:none}
+    .btn:focus-visible{
+      outline:2px solid var(--accent);
+      outline-offset:2px;
+      box-shadow:0 0 0 4px rgba(125,183,255,0.2);
+    }
 
     #leftPanel{
       position:absolute; left:12px; top:64px; bottom:12px;
@@ -261,6 +266,31 @@
       50% { opacity: 0.7; }
     }
 
+    /* AI thinking indicator */
+    #aiThinking{
+      position:absolute;
+      top:50%;left:50%;
+      transform:translate(-50%,-50%);
+      background:var(--panel2);
+      border:1px solid var(--line);
+      border-radius:12px;
+      padding:12px 20px;
+      color:var(--muted);
+      font-size:13px;
+      display:none;
+      align-items:center;
+      gap:8px;
+      z-index:20;
+      pointer-events:none;
+      backdrop-filter:blur(6px);
+    }
+    #aiThinking .dot{
+      width:8px;height:8px;
+      background:var(--warn);
+      border-radius:50%;
+      animation:gentlePulse 1s ease-in-out infinite;
+    }
+
     /* Panel entrance animations with stagger */
     #leftPanel .panel {
       animation: slideInLeft 0.3s ease-out backwards;
@@ -428,15 +458,17 @@
       </div>
 
       <div class="pill" style="gap:8px;flex-wrap:wrap;justify-content:flex-end;">
-        <button class="btn small" id="btnTogglePanel">Panel</button>
-        <button class="btn small" id="btnMissionSelect">Mission Select</button>
-        <button class="btn small" id="btnRestart">Restart Mission</button>
-        <button class="btn small" id="btnRules">Rules</button>
-        <button class="btn small" id="btnUndo">Undo</button>
-        <button class="btn small danger" id="btnCancel">Cancel</button>
-        <button class="btn small good" id="btnEndTurn">End Turn (E)</button>
+        <button class="btn small" id="btnTogglePanel" aria-label="Toggle side panel"><span id="panelToggleIcon">&#9776;</span> Panel</button>
+        <button class="btn small" id="btnMissionSelect" aria-label="Return to mission select">Mission Select</button>
+        <button class="btn small" id="btnRestart" aria-label="Restart current mission">Restart Mission</button>
+        <button class="btn small" id="btnRules" aria-label="View game rules">Rules</button>
+        <button class="btn small" id="btnUndo" aria-label="Undo last movement">Undo</button>
+        <button class="btn small danger" id="btnCancel" aria-label="Cancel current action">Cancel</button>
+        <button class="btn small good" id="btnEndTurn" aria-label="End your turn">End Turn (E)</button>
       </div>
     </div>
+
+    <div id="aiThinking"><span class="dot"></span>Enemy thinking...</div>
 
     <div id="leftPanel">
       <div class="panel" id="selectedPanel">
@@ -467,7 +499,7 @@
           <div class="divider"></div>
           <div id="contextLine" class="muted" style="font-size:12px"></div>
           <div id="damagePreview" style="margin-top:8px;display:none;">
-            <div class="muted" style="font-size:12px;margin-bottom:4px;">Damage preview</div>
+            <div class="muted" style="font-size:12px;margin-bottom:4px;"><span style="color:var(--warn)">Preview:</span> Estimated damage if you attack</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <span class="tag good" id="dmgOut">—</span>
               <span class="tag bad" id="dmgIn">—</span>
@@ -4496,6 +4528,10 @@ class UI {
     this.btnCancel = getEl("btnCancel");
     this.btnTogglePanel = getEl("btnTogglePanel");
     this.leftPanel = getEl("leftPanel");
+    this.panelToggleIcon = getEl("panelToggleIcon");
+
+    // AI thinking indicator
+    this.aiThinking = getEl("aiThinking");
 
     this.produceMenu = getEl("produceMenu");
     this.produceButtons = getEl("produceButtons");
@@ -4534,6 +4570,10 @@ class UI {
     setTimeout(() => { this.modalBackdrop.style.display = "none"; }, 250);
   }
 
+  showAIThinking(show){
+    this.aiThinking.style.display = show ? "flex" : "none";
+  }
+
   showTooltip(x,y, html){
     this.tooltip.innerHTML = html;
     this.tooltip.classList.add("visible");
@@ -4566,6 +4606,23 @@ class UI {
   }
   hideTooltip(){
     this.tooltip.classList.remove("visible");
+  }
+
+  updateTooltipPosition(x, y){
+    if (!this.tooltip.classList.contains("visible")) return;
+    const tipW = this.tooltip.offsetWidth || 200;
+    const tipH = this.tooltip.offsetHeight || 100;
+    const viewW = window.innerWidth;
+    const viewH = window.innerHeight;
+    const pad = 10;
+    let left = x + 10;
+    let top = y + 15;
+    if (left + tipW > viewW - pad) left = Math.max(pad, x - tipW - 10);
+    if (top + tipH > viewH - pad) top = Math.max(pad, y - tipH - 10);
+    if (left < pad) left = pad;
+    if (top < pad) top = pad;
+    this.tooltip.style.left = `${left}px`;
+    this.tooltip.style.top = `${top}px`;
   }
 
   renderFront(progress, onStartMission, onContinueAutosave, hasAutosave){
@@ -4648,7 +4705,11 @@ class UI {
     this.objectiveText.textContent = state.objective;
 
     this.btnUndo.disabled = !canUndo || state.gameOver;
+    this.btnUndo.title = state.gameOver ? "Game over" :
+      (!canUndo ? "No action to undo (move a unit first)" : "Undo last movement (U)");
     this.btnEndTurn.disabled = state.side!==TEAM.PLAYER || state.gameOver;
+    this.btnEndTurn.title = state.gameOver ? "Game over" :
+      (state.side!==TEAM.PLAYER ? "Wait for AI turn" : "End your turn (E)");
 
     this.renderSelected(state, selection);
     this.renderLog(state);
@@ -4666,6 +4727,19 @@ class UI {
   renderSelected(state, selection){
     const sel = selection?.kind ? selection : null;
     if (!sel){
+      // Contextual empty state message
+      let hint = "Tap a friendly unit to see movement and attack options.";
+      if (state.gameOver) {
+        hint = state.winner === TEAM.PLAYER ? "Victory! Select Mission Select to continue." : "Defeat. Try Restart Mission or select a new mission.";
+      } else if (state.side === TEAM.AI) {
+        hint = "Waiting for enemy turn...";
+      } else {
+        const readyUnits = state.unitsOf(TEAM.PLAYER).filter(u => !u.spent && u.hp > 0);
+        if (readyUnits.length === 0) {
+          hint = "All units have acted. Press E to end turn.";
+        }
+      }
+      this.selNone.textContent = hint;
       this.selNone.style.display="block";
       this.selContent.style.display="none";
       return;
@@ -5603,6 +5677,10 @@ class GameController {
     this.isTouchDragging = false;
     this.lastTouchCount = 0;
 
+    // Tooltip debouncing
+    this._tooltipDebounceTimer = null;
+    this._lastTooltipTarget = null;
+
     this._bindFront();
     this._bindHUD();
     this._bindInput();
@@ -5758,7 +5836,8 @@ class GameController {
 
     // Panel toggle for mobile (show/hide left panel)
     this.ui.btnTogglePanel.addEventListener("click", () => {
-      this.ui.leftPanel.classList.toggle("visible");
+      const isVisible = this.ui.leftPanel.classList.toggle("visible");
+      this.ui.panelToggleIcon.textContent = isVisible ? "\u2715" : "\u2630";
     });
 
     // Info button - show details modal for selected entity
@@ -5793,7 +5872,10 @@ class GameController {
       const btn = document.createElement("button");
       btn.className = "btn small";
       btn.textContent = `${ut.name} (${formatFunds(ut.cost)})`;
-      btn.disabled = this.state.funds[TEAM.PLAYER] < ut.cost;
+      const canAfford = this.state.funds[TEAM.PLAYER] >= ut.cost;
+      btn.disabled = !canAfford;
+      btn.title = canAfford ? `Produce ${ut.full}` :
+        `Insufficient funds (need ${formatFunds(ut.cost)}, have ${formatFunds(this.state.funds[TEAM.PLAYER])})`;
       btn.addEventListener("click", ()=>{
         if (!this.selection || this.selection.kind!=="tile") return;
         const {q, r}=this.selection;
@@ -6049,6 +6131,7 @@ class GameController {
         <li>Click unit → select. Click tile → move. Click enemy in range → attack.</li>
         <li><code>E</code> End Turn, <code>U</code> Undo (movement before committing), <code>Esc</code> Cancel.</li>
         <li>Mouse: orbit/zoom; right-drag to pan (also <code>WASD</code> pans target).</li>
+        <li><b>Touch</b>: Tap to select/act, two-finger tap to cancel, long-press for info tooltip.</li>
       </ul>
 
       <div class="warnBox">
@@ -6103,20 +6186,32 @@ class GameController {
     this.hover = picked;
 
     if (!picked){
+      clearTimeout(this._tooltipDebounceTimer);
+      this._lastTooltipTarget = null;
       this.ui.hideTooltip();
       this.ui.clearDamagePreview();
       return;
     }
-
-    // tooltip
-    const tipHtml = this._buildTooltipHtml(picked);
 
     // Produce button when selecting tile
     if (picked.kind === "tile" && this.selection?.kind==="tile" && this.selection.q===picked.q && this.selection.r===picked.r){
       this.ui.btnProduce.style.display = this.canProduceAt(picked.q, picked.r) ? "inline-block":"none";
     }
 
-    this.ui.showTooltip(e.clientX, e.clientY, tipHtml);
+    // Tooltip with debouncing
+    const targetKey = picked.kind === "unit" ? `u${picked.unit.id}` : `t${picked.q},${picked.r}`;
+    if (targetKey !== this._lastTooltipTarget) {
+      // New target - debounce the tooltip rebuild
+      this._lastTooltipTarget = targetKey;
+      clearTimeout(this._tooltipDebounceTimer);
+      this._tooltipDebounceTimer = setTimeout(() => {
+        const tipHtml = this._buildTooltipHtml(picked);
+        this.ui.showTooltip(e.clientX, e.clientY, tipHtml);
+      }, 60);
+    } else {
+      // Same target - just update position immediately
+      this.ui.updateTooltipPosition(e.clientX, e.clientY);
+    }
 
     // damage preview when targeting
     if (this.selection?.kind==="unit" && this.mode==="targeting" && picked.kind==="unit"){
@@ -6506,8 +6601,10 @@ class GameController {
     this.blockInput = true;
     this.clearSelection(true);
     this.ui.renderHUD(this.state, this.selection, this.canUndo());
+    this.ui.showAIThinking(true);
     await this.delay(220);
     await this.ai.takeTurn(this.renderer, this.ui, this);
+    this.ui.showAIThinking(false);
     this.blockInput = false;
     this.showHealEffects(this.state.lastHealEvents);
     this.updateHighlights();
