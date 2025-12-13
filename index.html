@@ -7164,6 +7164,7 @@ class AIController {
 
       // Find all units that can attack this target
       const attackers = [];
+      const localClaimed = new Set();  // Track tiles claimed by attackers in this batch
       const aiUnits = state.unitsOf(TEAM.AI).filter(u => !u.spent && u.hp > 0 && !plan.hasActionFor(u.id));
 
       for (const unit of aiUnits) {
@@ -7177,6 +7178,7 @@ class AIController {
         for (const tile of reach.tiles) {
           if (plan.isPositionClaimed(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
           if (state.unitAt(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+          if (localClaimed.has(keyQR(tile.q, tile.r))) continue;  // Skip tiles claimed by other attackers in this batch
 
           const dist = hexDistance(tile, enemy);
           if (dist < ut.minR || dist > ut.maxR) continue;
@@ -7204,6 +7206,7 @@ class AIController {
 
         if (bestTile) {
           attackers.push({ unit, tile: bestTile, damage: bestDmg, path: bestPath });
+          localClaimed.add(keyQR(bestTile.q, bestTile.r));  // Claim this tile for this batch
         }
       }
 
