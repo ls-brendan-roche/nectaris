@@ -1484,6 +1484,9 @@ function loadAutosave() {
     return JSON.parse(raw);
   } catch { return null; }
 }
+function clearAutosave() {
+  localStorage.removeItem(LS_KEYS.AUTOSAVE);
+}
 
 /* =========================
    Utility
@@ -8670,6 +8673,34 @@ class GameController {
   startMissionById(id, tryFromAutosave){
     const m = Missions.find(x=>x.id===id);
     if (!m) return;
+
+    // Check if there's an in-progress game on a different mission
+    const autosave = loadAutosave();
+    if (autosave && autosave.missionId != null && autosave.missionId !== id && !autosave.gameOver) {
+      const inProgressMission = Missions.find(x => x.id === autosave.missionId);
+      const inProgressName = inProgressMission ? inProgressMission.name : `Mission ${autosave.missionId}`;
+      this.ui.showModal("Game In Progress", `
+        <div style="margin-bottom:12px;">You have a game in progress on <b>${inProgressName}</b>.</div>
+        <div style="margin-bottom:12px;">Starting a new mission will lose that progress.</div>
+        <div class="divider"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn small" id="modalCancel">Cancel</button>
+          <button class="btn small danger" id="modalConfirm">Start Anyway</button>
+        </div>
+      `);
+      setTimeout(() => {
+        const cancel = document.getElementById("modalCancel");
+        const confirm = document.getElementById("modalConfirm");
+        if (cancel) cancel.onclick = () => { this.ui.hideModal(); };
+        if (confirm) confirm.onclick = () => { this.ui.hideModal(); this._doStartMission(m); };
+      }, 0);
+      return;
+    }
+
+    this._doStartMission(m);
+  }
+
+  _doStartMission(m){
     this.ui.setFrontVisible(false);
     this.state.startMission(m);
     this.renderer.buildBoard(this.state);
@@ -9631,6 +9662,9 @@ class GameController {
       p.unlocked = Math.max(p.unlocked, Math.min(Missions.length, this.state.mission.id+1));
       saveProgress(p);
     }
+
+    // Clear autosave on game over - no point continuing a finished game
+    clearAutosave();
 
     const nextId = won ? Math.min(Missions.length, this.state.mission.id+1) : this.state.mission.id;
 
