@@ -11,8 +11,8 @@ A single-file, browser-based 3D turn-based tactics game inspired by the classic 
 Steel Front delivers hex-based tactical combat in a fully playable 5-mission campaign. Features include:
 
 - **Original hex-based maps** with strategic terrain
-- **6 unit types** with distinct roles and capabilities
-- **Deterministic combat** - no RNG, damage is always predictable
+- **6 unit types** with distinct roles, abilities, and synergies
+- **Tactical combat** with flanking, combined arms, and critical hits
 - **Competent AI opponent** with configurable difficulty
 - **3D graphics** with smooth animations and particle effects
 - **Campaign progression** saved to localStorage
@@ -57,14 +57,14 @@ python -m http.server 8000
 
 ### Unit Types
 
-| Unit | Move | Range | Role |
-|------|------|-------|------|
-| **INF** | 3 | 1 | Infantry - can capture buildings |
-| **RECON** | 6 | 1 | Fast scout |
-| **TANK** | 5 | 1 | Main battle unit |
-| **HEAVY** | 4 | 1 | Armored powerhouse |
-| **ARTY** | 4 | 2-3 | Indirect fire, no counterattack |
-| **AA** | 4 | 1 | Anti-armor specialist |
+| Unit | Move | Range | Role | Ability |
+|------|------|-------|------|---------|
+| **INF** | 3 | 1 | Infantry - can capture buildings | Dig In (+2 def) |
+| **RECON** | 6 | 1 | Fast scout | Spot (mark enemies for ARTY) |
+| **TANK** | 5 | 1 | Main battle unit | — |
+| **HEAVY** | 4 | 1 | Armored powerhouse | Overrun (crush infantry) |
+| **ARTY** | 4 | 2-3 | Indirect fire, no counterattack | Barrage (fire twice) |
+| **AA** | 4 | 1 | Anti-armor specialist | — |
 
 ### Terrain
 
@@ -96,7 +96,7 @@ Missions unlock sequentially. Progress saves automatically.
 
 ## Architecture
 
-The entire game is contained in a single `index.html` file (~5900 lines):
+The entire game is contained in a single `index.html` file (~6100 lines):
 
 ```
 index.html
@@ -149,12 +149,28 @@ steel_front_autosave_v1  // Current game state
 
 ### Combat System
 
-All combat is deterministic:
+Combat uses controlled RNG with tactical modifiers:
 
-1. Damage = `floor(BaseDamage × (AttackerHP/10) × (1 - 0.07×TerrainDef))`
-2. If defender survives and in range, they counterattack
-3. Artillery (ARTY) fires indirectly - no counterattack received
-4. Damage preview shown before confirming any attack
+**Base Formula:** `floor(BaseDamage × (HP/10) × (1 - 0.07×TerrainDef) × Modifiers × Variance)`
+
+**Tactical Modifiers:**
+| Modifier | Bonus | Condition |
+|----------|-------|-----------|
+| Flanking | +15% to +35% | 2-4 allies adjacent to target |
+| Combined Arms | +15% to +25% | Synergy between unit types |
+| Elevation | +10% | Attacking from higher terrain |
+| Critical Hit | +50% | 10% chance with flanking/elevation |
+
+**Combined Arms Synergies:**
+- INF + TANK vs soft targets: +20%
+- TANK/HEAVY + AA vs heavy armor: +25%
+- ARTY + RECON spotting: +15%
+
+**Other Rules:**
+- Damage variance: ±15% per attack
+- Counterattacks from surviving direct-fire units
+- Artillery (ARTY) fires indirectly - no counterattack received
+- Damage preview shows range and active modifiers
 
 ### AI Parameters
 
@@ -168,8 +184,8 @@ Each mission configures AI behavior:
 ## Design Decisions
 
 - **Single-file architecture** - Easy to share, no build complexity
-- **No RNG** - Pure tactical decision-making
-- **Deterministic AI** - Reproducible behavior for debugging
+- **Controlled RNG** - Variance adds tension without removing skill
+- **Tactical depth** - Flanking, synergies, and abilities reward positioning
 - **No fog of war** - Full information for strategic planning
 - **Procedural assets** - No external files or copyrighted content
 
