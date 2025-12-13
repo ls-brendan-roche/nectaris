@@ -170,6 +170,7 @@
       padding:16px;
       opacity:0;
       transition: opacity 0.25s ease;
+      z-index: 1000;
     }
     #modalBackdrop.visible{
       opacity:1;
@@ -641,8 +642,9 @@
       height: 12px;
       fill: var(--muted);
     }
-    .mMeta-item.funds svg { fill: var(--warn); }
-    .mMeta-item.aggression svg { fill: var(--bad); }
+    .mMeta-item.funds svg { fill: #4aa3ff; }
+    .mMeta-item.funds.enemy svg { fill: #ff5a6a; }
+    .mMeta-item.aggression svg { fill: #ff8f3f; }
 
     /* === PROGRESS BAR === */
     .progress-bar {
@@ -5136,12 +5138,16 @@ class UI {
           </div>
         </div>
         <div class="mMeta-compact">
-          <span class="mMeta-item funds" title="Starting funds / AI funds">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 6v12M9 9h6M9 15h6"/></svg>
-            ${formatFunds(m.funds.player)}/${formatFunds(m.funds.ai)}
+          <span class="mMeta-item funds" title="Your starting funds">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="currentColor" opacity="0.3"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+            You ${formatFunds(m.funds.player)}
           </span>
-          <span class="mMeta-item aggression" title="AI aggression">
-            <svg viewBox="0 0 24 24"><path d="M14.5 4.5l5 5-11 11H4v-4.5l11-11z" fill="currentColor"/></svg>
+          <span class="mMeta-item funds enemy" title="Enemy starting funds">
+            <svg viewBox="0 0 24 24"><path d="M12 2C8 2 4 6 4 10c0 6 8 12 8 12s8-6 8-12c0-4-4-8-8-8z" fill="currentColor" opacity="0.3"/><circle cx="12" cy="10" r="3" fill="currentColor"/></svg>
+            AI ${formatFunds(m.funds.ai)}
+          </span>
+          <span class="mMeta-item aggression" title="How aggressively the AI attacks">
+            <svg viewBox="0 0 24 24"><path d="M12 23c-1-2-4-4-4-8 0-3 2-5 4-7 2 2 4 4 4 7 0 4-3 6-4 8z" fill="currentColor" opacity="0.5"/><path d="M12 18c-.5-1-2-2-2-4 0-1.5 1-2.5 2-3.5 1 1 2 2 2 3.5 0 2-1.5 3-2 4z" fill="currentColor"/></svg>
             ${aggrLevel}
           </span>
         </div>
