@@ -5775,6 +5775,28 @@ class StrategicContext {
     const aiHQ = offsetToAxial(state.mission.ai.hq.x, state.mission.ai.hq.y);
     const playerHQ = offsetToAxial(state.mission.player.hq.x, state.mission.player.hq.y);
 
+    // Check for defenders on or near each HQ
+    const unitOnAIHQ = state.unitAt(aiHQ.q, aiHQ.r);
+    const unitOnPlayerHQ = state.unitAt(playerHQ.q, playerHQ.r);
+
+    // Count defenders near each HQ (units that could attack infantry trying to capture)
+    let aiHQDefenders = 0;
+    let playerHQDefenders = 0;
+    for (const unit of state.units) {
+      if (unit.hp <= 0) continue;
+      const distToAIHQ = hexDistance(unit, aiHQ);
+      const distToPlayerHQ = hexDistance(unit, playerHQ);
+      const ut = UnitTypes[unit.type];
+
+      // Can this unit attack an infantry on the HQ?
+      if (unit.team === this.team && distToPlayerHQ <= ut.move + ut.maxR) {
+        playerHQDefenders++;
+      }
+      if (unit.team === this.enemyTeam && distToAIHQ <= ut.move + ut.maxR) {
+        aiHQDefenders++;
+      }
+    }
+
     // Find closest infantry to each HQ using actual pathfinding
     let ourBestTurns = Infinity;
     let theirBestTurns = Infinity;
@@ -5797,8 +5819,8 @@ class StrategicContext {
           const hqKey = keyQR(playerHQ.q, playerHQ.r);
           const pathDist = reach.dist.get(hqKey);
           if (pathDist !== undefined && pathDist <= moveRange) {
-            // Can reach this turn
-            ourBestTurns = Math.min(ourBestTurns, 1);
+            // Can reach this turn (if not blocked by a unit)
+            ourBestTurns = Math.min(ourBestTurns, unitOnPlayerHQ ? 2 : 1);
           } else {
             // Estimate using hex distance but with terrain factor
             const estimatedMovementCost = hexDist * 1.3;
@@ -5816,7 +5838,8 @@ class StrategicContext {
           const hqKey = keyQR(aiHQ.q, aiHQ.r);
           const pathDist = reach.dist.get(hqKey);
           if (pathDist !== undefined && pathDist <= moveRange) {
-            theirBestTurns = Math.min(theirBestTurns, 1);
+            // Can reach this turn (if not blocked by a unit)
+            theirBestTurns = Math.min(theirBestTurns, unitOnAIHQ ? 2 : 1);
           } else {
             const estimatedMovementCost = hexDist * 1.3;
             const turnsToReach = Math.ceil(estimatedMovementCost / moveRange);
@@ -5843,12 +5866,20 @@ class StrategicContext {
       theirRemainingCapture = aiHQCapture.cp;  // Already in progress
     }
 
-    // Total turns to win = turns to reach + turns to capture
-    const ourTurnsToCapture = ourBestTurns + ourRemainingCapture;
-    const theirTurnsToCapture = theirBestTurns + theirRemainingCapture;
+    // Add defender penalty: each defender adds ~2 turns of delay (they'll attack/block)
+    // This is a rough estimate - defenders will likely kill or damage the capturing infantry
+    const ourDefenderPenalty = Math.min(playerHQDefenders * 2, 6);  // Cap at 6 turns
+    const theirDefenderPenalty = Math.min(aiHQDefenders * 2, 6);
+
+    // Total turns to win = turns to reach + turns to capture + defender delay
+    const ourTurnsToCapture = ourBestTurns + ourRemainingCapture + ourDefenderPenalty;
+    const theirTurnsToCapture = theirBestTurns + theirRemainingCapture + theirDefenderPenalty;
 
     const isRacing = ourTurnsToCapture < 20 && theirTurnsToCapture < 20;
     const weAreAhead = ourTurnsToCapture < theirTurnsToCapture;
+
+    // Urgent if they're close AND we don't have defenders
+    const urgent = theirBestTurns + theirRemainingCapture <= 3 && aiHQDefenders < 2;
 
     return {
       ourTurnsToCapture,
@@ -5856,7 +5887,9 @@ class StrategicContext {
       isRacing,
       weAreAhead,
       differential: theirTurnsToCapture - ourTurnsToCapture,
-      urgent: theirTurnsToCapture <= 3  // They're about to win
+      urgent,
+      aiHQDefenders,
+      playerHQDefenders
     };
   }
 
@@ -6498,10 +6531,11 @@ class AITurnPlan {
         }
       }
 
-      // Tertiary: non-attacks before attacks within same priority
-      // (move into position before engaging)
-      if (!a.attackTargetId && b.attackTargetId) return -1;
-      if (a.attackTargetId && !b.attackTargetId) return 1;
+      // Tertiary: attacks before non-attacks within same priority
+      // (complete attacks first to avoid movement blocking attack paths)
+      // Moves are lower priority since they're typically positioning for future turns
+      if (a.attackTargetId && !b.attackTargetId) return -1;
+      if (!a.attackTargetId && b.attackTargetId) return 1;
 
       // Final: by score
       return b.score - a.score;
@@ -6884,24 +6918,34 @@ class AIController {
         }
         case "ARTY": {
           // Barrage: Use if there are multiple targets in range
+          // Lower threshold (0.5) since aggression is already modified by posture multiplier
           const enemies = state.enemyOf(TEAM.AI).filter(e => e.hp > 0);
           const ut = UnitTypes["ARTY"];
           const inRange = enemies.filter(e => {
             const dist = hexDistance(unit, e);
             return dist >= ut.minR && dist <= ut.maxR;
           });
-          if (inRange.length >= 2 && params.aggression >= 0.9) {
+          // Use barrage if 2+ targets in range and not in full retreat mode
+          // Also use if 3+ targets regardless of aggression (too good to pass up)
+          if ((inRange.length >= 2 && params.aggression >= 0.5) || inRange.length >= 3) {
             ability.execute(unit, state);
             unit.abilityCooldown = ability.cooldown;
           }
           break;
         }
         case "HEAVY": {
-          // Overrun: Use if there's infantry blocking the path
-          // This is handled during movement, just activate the flag
+          // Overrun: Use if there's infantry blocking the path toward objectives
+          // Lower threshold since aggression is already modified by posture multiplier
           const enemies = state.enemyOf(TEAM.AI).filter(e => e.type === "INF" && e.hp > 0);
           const nearbyInf = enemies.filter(e => hexDistance(unit, e) <= 2);
-          if (nearbyInf.length > 0 && params.aggression >= 1.0) {
+          const playerHQ = this.getPlayerHQ();
+          // Use overrun if infantry nearby AND (not in defensive mode OR infantry is between us and their HQ)
+          const infBlockingPath = nearbyInf.some(inf => {
+            const ourDistToHQ = hexDistance(unit, playerHQ);
+            const infDistToHQ = hexDistance(inf, playerHQ);
+            return infDistToHQ < ourDistToHQ;  // Infantry is closer to their HQ (blocking)
+          });
+          if (nearbyInf.length > 0 && (params.aggression >= 0.6 || infBlockingPath)) {
             ability.execute(unit, state);
             unit.abilityCooldown = ability.cooldown;
           }
@@ -7097,40 +7141,52 @@ class AIController {
         return b.damage - a.damage;
       });
 
-      // Calculate combined damage to check for kill
+      // Simulate sequential attacks to properly calculate trade value
+      // Enemy HP decreases after each attack, which affects counter damage
+      let simulatedEnemyHp = enemy.hp;
       let totalDamage = 0;
+      let expectedLosses = 0;
       const assignedAttackers = [];
 
       for (const atk of attackers) {
-        assignedAttackers.push(atk);
-        totalDamage += atk.damage;
+        if (simulatedEnemyHp <= 0) break;  // Target already dead
 
-        // Stop assigning once we can kill (avoid overkill)
-        if (totalDamage >= enemy.hp) break;
-      }
-
-      // Calculate expected losses from counter-attacks
-      // Formula: (damage / maxHP) * unitValue gives the fractional value lost
-      let expectedLosses = 0;
-      for (const atk of assignedAttackers) {
         const ut = UnitTypes[atk.unit.type];
+
+        // Calculate actual damage this attacker will deal
+        const preview = state.computeDamage(atk.unit, enemy, atk.tile, { preview: true });
+        const dmg = Math.min(preview.expected, simulatedEnemyHp);  // Can't deal more than remaining HP
+
+        // Calculate counter damage (enemy counters at their CURRENT simulated HP)
+        // Counter damage scales with enemy HP, so it decreases as enemy takes damage
         if (ut.direct) {
-          const counterPreview = state.computeCounterDamage(atk.unit, enemy, atk.tile, { preview: true });
-          const counterDmg = counterPreview.expected || 0;
-          // Value lost = (damage / max HP) * unit value
-          // If unit dies, lose its remaining value; otherwise lose proportional value
+          // Simulate enemy at reduced HP for counter calculation
+          const counterScale = simulatedEnemyHp / 10;
+          const baseCounterPreview = state.computeCounterDamage(atk.unit, enemy, atk.tile, { preview: true });
+          // Scale counter damage by enemy's remaining HP ratio
+          const counterDmg = (baseCounterPreview.expected || 0) * counterScale / (enemy.hp / 10);
+
+          // Track losses
           if (counterDmg >= atk.unit.hp) {
             expectedLosses += ut.value * (atk.unit.hp / 10);  // Lose remaining value
           } else {
             expectedLosses += (counterDmg / 10) * ut.value;  // Lose proportional value
           }
         }
+
+        // Apply damage to simulated enemy HP
+        simulatedEnemyHp -= dmg;
+        totalDamage += dmg;
+        assignedAttackers.push(atk);
+
+        // Stop assigning once we can kill (avoid overkill)
+        if (simulatedEnemyHp <= 0) break;
       }
 
       // Calculate trade value
       const targetValue = UnitTypes[enemy.type].value;
-      const isKill = totalDamage >= enemy.hp;
-      // Value gained = (damage / enemy current HP) * enemy value (capped at full value for kill)
+      const isKill = simulatedEnemyHp <= 0;
+      // Value gained = (damage / enemy max HP) * enemy value
       const damageValue = isKill ? targetValue * (enemy.hp / 10) : (totalDamage / 10) * targetValue;
       const tradeValue = damageValue - expectedLosses;
 
@@ -7366,7 +7422,8 @@ class AIController {
         if (plan.isPositionClaimed(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
         if (state.unitAt(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
 
-        const newThreat = threatMap.getThreat(tile.q, tile.r);
+        // Use getPositionalThreat to evaluate threat at destination for THIS unit's type
+        const newThreat = threatMap.getPositionalThreat(tile.q, tile.r, unit.type);
         const terrDef = TerrainTypes[state.tAt(tile.q, tile.r)]?.def ?? 0;
         const tileKind = state.tileKind(tile.q, tile.r);
 
@@ -7521,7 +7578,8 @@ class AIController {
         if (state.unitAt(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
 
         const terrDef = TerrainTypes[state.tAt(tile.q, tile.r)]?.def ?? 0;
-        const threat = threatMap.getThreat(tile.q, tile.r);
+        // Use getPositionalThreat to evaluate threat at destination for THIS unit's type
+        const threat = threatMap.getPositionalThreat(tile.q, tile.r, unit.type);
         const distToPlayerHQ = hexDistance(tile, playerHQ);
         const distToAIHQ = hexDistance(tile, aiHQ);
 
@@ -7846,17 +7904,66 @@ class AIController {
     // Sort by weight
     priority.sort((a, b) => b.weight - a.weight);
 
+    // Score factories strategically before building
+    const playerHQ = this.getPlayerHQ();
+    const aiHQ = this.getAIHQ();
+
+    const scoredFactories = factories.map(f => {
+      const distToPlayerHQ = hexDistance(f, playerHQ);
+      const distToAIHQ = hexDistance(f, aiHQ);
+
+      // Calculate factory safety (distance from enemy units)
+      let nearestEnemyDist = Infinity;
+      for (const e of enemy) {
+        if (e.hp <= 0) continue;
+        const d = hexDistance(f, e);
+        nearestEnemyDist = Math.min(nearestEnemyDist, d);
+      }
+
+      // Score: prefer safe factories that can deploy forward
+      // Forward factories (closer to enemy HQ) are better for offensive units
+      // Rear factories (closer to our HQ) are safer for expensive units
+      const safety = Math.min(nearestEnemyDist, 8);  // Cap at 8
+      const forwardness = Math.max(0, 10 - distToPlayerHQ);
+
+      return {
+        ...f,
+        distToPlayerHQ,
+        distToAIHQ,
+        safety,
+        forwardness,
+        // Overall score: balance safety and forward positioning
+        score: safety * 1.5 + forwardness * 0.5
+      };
+    });
+
+    // Sort factories: safest first for expensive units, forward for cheap units
+    scoredFactories.sort((a, b) => b.score - a.score);
+
     // Build units - may build more if we have lots of funds
     const maxBuilds = Math.min(factories.length, state.funds[team] >= 15000 ? 3 : 2);
     let builds = 0;
 
-    for (const f of factories) {
+    for (const f of scoredFactories) {
       if (builds >= maxBuilds) break;
       if (state.funds[team] < 1000) break;
 
+      // Choose unit type based on factory position
+      // Forward factories: prefer cheap, expendable units (INF, RECON)
+      // Safe/rear factories: can build expensive units (TANK, HEAVY, ARTY)
       let choice = null;
+      const isForwardFactory = f.distToPlayerHQ < f.distToAIHQ;
+      const isSafeFactory = f.safety >= 5;
+
       for (const p of priority) {
         if (state.funds[team] >= UnitTypes[p.type].cost) {
+          const ut = UnitTypes[p.type];
+
+          // Expensive units (>6000) should be built at safe factories if possible
+          if (ut.cost > 6000 && !isSafeFactory && scoredFactories.some(sf => sf.safety >= 5)) {
+            continue;  // Skip expensive units at unsafe factories
+          }
+
           choice = p.type;
           break;
         }
