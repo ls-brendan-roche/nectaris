@@ -97,7 +97,8 @@
     .panel{
       pointer-events:auto;
       background:var(--panel2);
-      border:1px solid var(--line);
+      border:1px solid rgba(125,183,255,.08);
+      border-top:1px solid rgba(255,255,255,.12);
       border-radius:16px;
       padding:10px 10px;
       box-shadow:0 14px 40px rgba(0,0,0,.34);
@@ -126,7 +127,11 @@
       max-height:220px; overflow:auto; font-size:11px; line-height:1.4;
       border-top:1px solid rgba(255,255,255,.08); padding-top:8px; margin-top:8px;
     }
-    .logItem{margin:0 0 5px 0; display:flex; gap:6px; align-items:flex-start;}
+    .logItem{margin:0 0 5px 0; display:flex; gap:6px; align-items:flex-start; animation: logSlideIn 0.2s ease-out;}
+    @keyframes logSlideIn {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
     .logItem .t{color:var(--muted); font-size:10px; min-width:24px; flex-shrink:0; font-weight:600;}
     .logItem .b{color:#dbe7ff; flex:1;}
     .divider{height:1px;background:rgba(255,255,255,.08);margin:8px 0}
@@ -230,12 +235,22 @@
     .mCard{
       background:rgba(15,22,33,.9);
       border:1px solid rgba(255,255,255,.12);
+      border-left:3px solid transparent;
       border-radius:18px;
       padding:12px;
       display:flex;
       flex-direction:column;
       gap:10px;
+      transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
     }
+    .mCard:hover{
+      transform: translateY(-2px);
+      border-color: rgba(125,183,255,.2);
+      box-shadow: 0 18px 50px rgba(0,0,0,.45), 0 0 20px rgba(125,183,255,.06);
+    }
+    .mCard.completed { border-left-color: var(--good); }
+    .mCard.in-progress { border-left-color: var(--warn); }
+    .mCard.locked { border-left-color: rgba(255,255,255,.1); }
     .mTop{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
     .mName{font-weight:900}
     .mMeta{color:var(--muted);font-size:12px}
@@ -489,6 +504,14 @@
       height: 12px;
       fill: currentColor;
     }
+    .tag.finale {
+      animation: starPulse 2s ease-in-out infinite;
+      background: linear-gradient(135deg, rgba(255,209,102,.15), rgba(255,180,50,.08));
+    }
+    @keyframes starPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(255,209,102,.3); }
+      50% { box-shadow: 0 0 8px 2px rgba(255,209,102,.2); }
+    }
 
     /* === COMPACT STAT ICONS === */
     .stat-icon {
@@ -566,6 +589,15 @@
       font-weight: 900;
       font-size: 14px;
       color: var(--accent);
+      background: rgba(125,183,255,.15);
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+    .pill .divider-v {
+      width: 1px;
+      height: 16px;
+      background: rgba(255,255,255,.15);
+      margin: 0 2px;
     }
     .pill .side-indicator {
       display: flex;
@@ -573,12 +605,12 @@
       gap: 5px;
     }
     .pill .side-dot {
-      width: 8px;
-      height: 8px;
+      width: 10px;
+      height: 10px;
       border-radius: 50%;
     }
-    .pill .side-dot.player { background: #4aa3ff; }
-    .pill .side-dot.ai { background: #ff5a6a; }
+    .pill .side-dot.player { background: #4aa3ff; box-shadow: 0 0 8px rgba(74,163,255,.5); }
+    .pill .side-dot.ai { background: #ff5a6a; box-shadow: 0 0 8px rgba(255,90,106,.5); }
     .pill .funds-display {
       display: flex;
       align-items: center;
@@ -612,17 +644,65 @@
     .mMeta-item.funds svg { fill: var(--warn); }
     .mMeta-item.aggression svg { fill: var(--bad); }
 
+    /* === PROGRESS BAR === */
+    .progress-bar {
+      height: 4px;
+      background: rgba(255,255,255,.1);
+      border-radius: 2px;
+      margin-top: 8px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--good), var(--accent));
+      border-radius: 2px;
+      transition: width 0.3s ease;
+    }
+
+    /* === TEAM BORDER ON SELECTED === */
+    #selectedPanel.team-player { border-top: 2px solid #4aa3ff; }
+    #selectedPanel.team-ai { border-top: 2px solid #ff5a6a; }
+
+    /* === ACTION GROUP === */
+    .action-group {
+      display: flex;
+      gap: 6px;
+      padding: 6px;
+      background: rgba(255,255,255,.03);
+      border-radius: 12px;
+      border: 1px solid rgba(255,255,255,.05);
+      margin-top: 8px;
+    }
+
+    /* === EMPTY STATE === */
+    .empty-state {
+      padding: 20px 10px;
+      text-align: center;
+      font-size: 12px;
+    }
+
+    /* === FUNDS FLASH === */
+    @keyframes fundsFlash {
+      0% { color: var(--text); }
+      50% { color: var(--warn); }
+      100% { color: var(--text); }
+    }
+    .funds-flash {
+      animation: fundsFlash 0.4s ease-out;
+    }
+
     /* === KEYBOARD HINTS === */
     kbd {
       display: inline-block;
       padding: 2px 5px;
       font-size: 10px;
       font-family: inherit;
-      background: rgba(255,255,255,.08);
-      border: 1px solid rgba(255,255,255,.15);
+      background: rgba(255,255,255,.12);
+      border: 1px solid rgba(255,255,255,.2);
       border-radius: 4px;
       color: var(--accent);
       margin: 0 2px;
+      box-shadow: 0 1px 2px rgba(0,0,0,.2);
     }
 
     /* === MODAL CLOSE BUTTON === */
@@ -706,6 +786,7 @@
       <div class="pill" id="turnPill">
         <div class="row"><span class="turn-num">T</span><span class="turn-num" id="turnNum">1</span></div>
         <div class="row side-indicator"><span class="side-dot" id="sideDot"></span><span class="v" id="turnSide">Player</span></div>
+        <span class="divider-v"></span>
         <div class="row funds-display">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="currentColor" opacity="0.25"/><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><text x="12" y="16" text-anchor="middle" font-size="12" font-weight="bold" fill="currentColor">$</text></svg>
           <span class="v" id="fundsText">—</span>
@@ -758,7 +839,7 @@
 
           <div class="statGrid" id="selStats"></div>
 
-          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;align-items:center;">
+          <div class="action-group">
             <button class="btn icon" id="btnCenter" data-tip="Center view">
               <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
             </button>
@@ -5007,21 +5088,24 @@ class UI {
   }
 
   renderFront(progress, onStartMission, onContinueAutosave, autosaveMissionId){
+    const completionPct = Math.round((progress.completed.length / Missions.length) * 100);
     this.progressText.innerHTML =
       `<span style="display:flex;align-items:center;gap:6px;">` +
       `<svg viewBox="0 0 24 24" style="width:14px;height:14px;fill:var(--accent)"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M16 11V7a4 4 0 00-8 0" stroke="var(--accent)" stroke-width="2" fill="none"/></svg>` +
       `${progress.unlocked}/${Missions.length}` +
       `<svg viewBox="0 0 24 24" style="width:14px;height:14px;fill:var(--good);margin-left:8px"><path d="M20 6L9 17l-5-5" stroke="var(--good)" stroke-width="3" stroke-linecap="round" fill="none"/></svg>` +
       `${progress.completed.length}` +
-      `</span>`;
+      `</span>` +
+      `<div class="progress-bar"><div class="progress-fill" style="width:${completionPct}%"></div></div>`;
 
     this.missionsEl.innerHTML = "";
 
     for (const m of Missions){
       const locked = m.id > progress.unlocked;
       const completed = progress.completed.includes(m.id);
+      const inProgress = autosaveMissionId === m.id;
       const card = document.createElement("div");
-      card.className = "mCard";
+      card.className = `mCard${completed ? " completed" : ""}${inProgress && !completed ? " in-progress" : ""}${locked ? " locked" : ""}`;
       // Status icons
       const icons = {
         completed: '<svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>',
@@ -5041,7 +5125,7 @@ class UI {
           <div class="mTags">
             ${completed?`<span class="tag icon-tag good" title="Completed">${icons.completed}</span>`:""}
             ${locked?`<span class="tag icon-tag bad" title="Locked">${icons.locked}</span>`:`<span class="tag icon-tag" title="Unlocked">${icons.unlocked}</span>`}
-            ${m.id===Missions.length?`<span class="tag icon-tag warn" title="Finale">${icons.finale}</span>`:""}
+            ${m.id===Missions.length?`<span class="tag icon-tag warn finale" title="Finale">${icons.finale}</span>`:""}
           </div>
         </div>
         <div class="mMeta-compact">
@@ -5103,7 +5187,14 @@ class UI {
       this.turnSide.offsetHeight; // force reflow
       this.turnSide.classList.add("turn-pulse");
     }
-    this.fundsText.textContent = formatFunds(state.funds[state.side]);
+    // Funds flash animation on change
+    const newFunds = formatFunds(state.funds[state.side]);
+    if (this.fundsText.textContent !== newFunds && this.fundsText.textContent !== "—") {
+      this.fundsText.classList.remove("funds-flash");
+      this.fundsText.offsetHeight; // force reflow
+      this.fundsText.classList.add("funds-flash");
+    }
+    this.fundsText.textContent = newFunds;
     this.objectiveText.textContent = state.objective;
 
     this.btnUndo.disabled = !canUndo || state.gameOver;
@@ -5134,6 +5225,9 @@ class UI {
 
   renderSelected(state, selection){
     const sel = selection?.kind ? selection : null;
+    // Clear team border classes
+    this.selectedPanel.classList.remove("team-player", "team-ai");
+
     if (!sel){
       // Contextual empty state message
       let hint = "Select a unit or tile";
@@ -5155,6 +5249,11 @@ class UI {
 
     this.selNone.style.display="none";
     this.selContent.style.display="block";
+
+    // Add team border for unit selection
+    if (sel.kind === "unit") {
+      this.selectedPanel.classList.add(sel.unit.team === TEAM.PLAYER ? "team-player" : "team-ai");
+    }
 
     this.damagePreview.style.display = "none";
     this.produceMenu.style.display = "none";
@@ -5184,11 +5283,13 @@ class UI {
       const capK=keyQR(u.q,u.r);
       const cap = state.capture.get(capK);
 
+      const canAfford = state.funds[TEAM.PLAYER] >= ut.cost;
+      const costColor = canAfford ? "var(--good)" : "var(--bad)";
       const rows = [
         ["HP", `${u.hp}/10`],
         ["Armor", ut.armor],
         ["Terrain", `${terr.name} +${terr.def}`],
-        ["Cost", formatFunds(ut.cost)],
+        ["Cost", `<span style="color:${costColor}">${formatFunds(ut.cost)}</span>`],
       ];
       // Only show capture row if unit can capture
       if (ut.canCapture) rows.push(["Capture", "Yes"]);
