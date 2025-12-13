@@ -5789,32 +5789,39 @@ class StrategicContext {
 
       if (unit.team === this.team) {
         // Our infantry -> player HQ
-        const hqKey = keyQR(playerHQ.q, playerHQ.r);
-        const pathDist = reach.dist.get(hqKey);
-
-        if (pathDist !== undefined && pathDist <= moveRange) {
-          // Can reach this turn
-          ourBestTurns = Math.min(ourBestTurns, 1);
+        const hexDist = hexDistance(unit, playerHQ);
+        if (hexDist === 0) {
+          // Already on the HQ - no travel time needed
+          ourBestTurns = 0;
         } else {
-          // Estimate using hex distance but with terrain factor
-          // Average terrain cost is ~1.3x hex distance for mixed terrain
-          const hexDist = hexDistance(unit, playerHQ);
-          const estimatedMovementCost = hexDist * 1.3;
-          const turnsToReach = Math.ceil(estimatedMovementCost / moveRange);
-          ourBestTurns = Math.min(ourBestTurns, turnsToReach);
+          const hqKey = keyQR(playerHQ.q, playerHQ.r);
+          const pathDist = reach.dist.get(hqKey);
+          if (pathDist !== undefined && pathDist <= moveRange) {
+            // Can reach this turn
+            ourBestTurns = Math.min(ourBestTurns, 1);
+          } else {
+            // Estimate using hex distance but with terrain factor
+            const estimatedMovementCost = hexDist * 1.3;
+            const turnsToReach = Math.ceil(estimatedMovementCost / moveRange);
+            ourBestTurns = Math.min(ourBestTurns, turnsToReach);
+          }
         }
       } else {
         // Enemy infantry -> AI HQ
-        const hqKey = keyQR(aiHQ.q, aiHQ.r);
-        const pathDist = reach.dist.get(hqKey);
-
-        if (pathDist !== undefined && pathDist <= moveRange) {
-          theirBestTurns = Math.min(theirBestTurns, 1);
+        const hexDist = hexDistance(unit, aiHQ);
+        if (hexDist === 0) {
+          // Already on the HQ - no travel time needed
+          theirBestTurns = 0;
         } else {
-          const hexDist = hexDistance(unit, aiHQ);
-          const estimatedMovementCost = hexDist * 1.3;
-          const turnsToReach = Math.ceil(estimatedMovementCost / moveRange);
-          theirBestTurns = Math.min(theirBestTurns, turnsToReach);
+          const hqKey = keyQR(aiHQ.q, aiHQ.r);
+          const pathDist = reach.dist.get(hqKey);
+          if (pathDist !== undefined && pathDist <= moveRange) {
+            theirBestTurns = Math.min(theirBestTurns, 1);
+          } else {
+            const estimatedMovementCost = hexDist * 1.3;
+            const turnsToReach = Math.ceil(estimatedMovementCost / moveRange);
+            theirBestTurns = Math.min(theirBestTurns, turnsToReach);
+          }
         }
       }
     }
