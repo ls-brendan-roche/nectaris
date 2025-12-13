@@ -1050,7 +1050,7 @@ const UnitAbilities = {
       for (const enemy of enemies) {
         const dist = hexDistance(unit, enemy);
         if (dist <= 3) {
-          enemy.spotted = state.turn + 2;  // Spotted for 2 turns
+          enemy.spotted = state.turn + 1;  // Spotted for 2 turns
           spotted++;
         }
       }
@@ -8861,14 +8861,21 @@ class GameController {
     }
     unit.movementUsed = (unit.movementUsed || 0) + pathCost;
 
-    // Overrun: deal 3 damage to enemy infantry along the path
+    // Overrun: deal damage to enemy infantry along the path (reduced by terrain defense)
     const OVERRUN_DAMAGE = 3;
     if (unit.overrun) {
       for (const step of path) {
         const victim = this.state.unitAt(step.q, step.r);
         if (victim && victim.team !== unit.team && victim.type === "INF" && victim.hp > 0) {
+          // Apply terrain defense to overrun damage (dug-in infantry take less damage)
+          const terrain = this.state.tAt(step.q, step.r);
+          const baseTerDef = TerrainTypes[terrain]?.def ?? 0;
+          const terrDef = baseTerDef + (victim.tempDefBonus || 0);
+          const defScale = (1 - DEFENSE_SCALE_FACTOR * terrDef);
+          const scaledDamage = Math.max(1, Math.floor(OVERRUN_DAMAGE * defScale));
+
           const beforeHP = victim.hp;
-          victim.hp = Math.max(0, victim.hp - OVERRUN_DAMAGE);
+          victim.hp = Math.max(0, victim.hp - scaledDamage);
           const damageDealt = beforeHP - victim.hp;
 
           const who = isAI ? "AI" : "Player";
