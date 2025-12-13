@@ -5432,9 +5432,10 @@ class ThreatMap {
   constructor(state, forTeam) {
     this.state = state;
     this.forTeam = forTeam;
-    this.threatDamage = new Map();  // keyQR -> max expected damage at position
-    this.threatCount = new Map();   // keyQR -> number of enemies that can attack
-    this.attackers = new Map();     // keyQR -> Set of enemy unit IDs that can reach
+    this.threatDamage = new Map();      // keyQR -> total expected damage at position
+    this.threatCount = new Map();       // keyQR -> number of enemies that can attack
+    this.attackers = new Map();         // keyQR -> Set of enemy unit IDs that can reach
+    this.bestDamagePerEnemy = new Map(); // keyQR -> Map(enemyId -> best damage from that enemy)
     this.build();
   }
 
@@ -5461,18 +5462,36 @@ class ThreatMap {
             const dmg = preview.expected;  // Use expected damage for AI calculations
             const key = keyQR(ally.q, ally.r);
 
-            // Track max damage to this position
-            const current = this.threatDamage.get(key) || 0;
-            this.threatDamage.set(key, Math.max(current, dmg));
-
-            // Track which enemies and count (only increment count for unique enemies)
+            // Track attackers and their best damage to this position
             if (!this.attackers.has(key)) this.attackers.set(key, new Set());
+            if (!this.bestDamagePerEnemy.has(key)) this.bestDamagePerEnemy.set(key, new Map());
+
+            const enemyDamageMap = this.bestDamagePerEnemy.get(key);
+            const currentBest = enemyDamageMap.get(enemy.id) || 0;
+
+            // Track the BEST damage this specific enemy can deal (they can only attack once)
+            if (dmg > currentBest) {
+              enemyDamageMap.set(enemy.id, dmg);
+            }
+
+            // Track which enemies (only count unique enemies)
             if (!this.attackers.get(key).has(enemy.id)) {
               this.attackers.get(key).add(enemy.id);
               this.threatCount.set(key, (this.threatCount.get(key) || 0) + 1);
             }
           }
         }
+      }
+    }
+
+    // Finalize: Sum the best damage from each unique enemy to get total threat per position
+    if (this.bestDamagePerEnemy) {
+      for (const [key, enemyDamageMap] of this.bestDamagePerEnemy.entries()) {
+        let totalThreat = 0;
+        for (const dmg of enemyDamageMap.values()) {
+          totalThreat += dmg;
+        }
+        this.threatDamage.set(key, totalThreat);
       }
     }
   }
@@ -6261,12 +6280,13 @@ class StrategicObjectivePlanner {
           strategicValue += 100;
         }
       } else if (kind === 'base') {
-        strategicValue = 30;
+        // Bases provide income - critical for economic strategy
+        strategicValue = 55;
       }
 
-      // Income swing bonus for enemy-owned tiles
+      // Income swing bonus for enemy-owned tiles (denying + gaining = 2x value)
       if (isEnemyOwned) {
-        strategicValue *= 1.5;  // Denying enemy income is valuable
+        strategicValue *= 2.0;  // Denying enemy income is very valuable
       }
 
       // Proximity bonus - closer to our HQ = easier to defend
@@ -6945,21 +6965,35 @@ class AIController {
       this.planUrgentFactoryCapture(plan, effectiveParams);
     }
 
-    // Priority passes (order matters!)
-    // If building up, reduce attack priority
+    // === STRATEGY-FIRST PASS ORDER ===
+    // Economic and strategic actions now come BEFORE combat to ensure coherent strategy
+
+    // Pass 1: Strategic Allocation - Reserve infantry for captures based on economic state
+    this.planStrategicAllocation(plan, effectiveParams);
+
+    // Pass 2: Chokepoint Control - Secure strategic positions early (moved from last)
+    this.planChokepointControl(plan, threatMap, effectiveParams);
+
+    // Pass 3: Strategic Captures - Economic expansion (moved before combat)
+    this.planCaptures(plan, effectiveParams);
+
+    // Pass 4-5: Combat passes - Now only use non-reserved units
     if (!effectiveParams.shouldBuildUp) {
-      this.planKillShots(plan, threatMap, effectiveParams, killShotTargets);      // 1. Finish wounded enemies + capture interrupts
-      this.planCombinedAttacks(plan, threatMap, effectiveParams, killShotTargets); // 2. Focus fire coordination
+      this.planKillShots(plan, threatMap, effectiveParams, killShotTargets);      // Finish wounded + interrupt captures
+      this.planCombinedAttacks(plan, threatMap, effectiveParams, killShotTargets); // Focus fire coordination
     } else {
       // Still do kill shots but skip speculative attacks
       this.planKillShots(plan, threatMap, effectiveParams, killShotTargets);
     }
 
-    this.planArtillerySupport(plan, threatMap, effectiveParams); // 3. Position indirect fire
-    this.planCaptures(plan, effectiveParams);                   // 4. Strategic objectives
-    this.planDefensiveRetreats(plan, threatMap, effectiveParams); // 5. Move threatened units (enhanced)
-    this.planAdvance(plan, threatMap, effectiveParams);         // 6. Push remaining units (with flanking setup)
-    this.planChokepointControl(plan, threatMap, effectiveParams); // 7. Control strategic chokepoints
+    // Pass 6: Artillery Support - Position indirect fire units
+    this.planArtillerySupport(plan, threatMap, effectiveParams);
+
+    // Pass 7: Defensive Retreats - Move threatened units to safety
+    this.planDefensiveRetreats(plan, threatMap, effectiveParams);
+
+    // Pass 8: Advance - Push remaining units toward objectives
+    this.planAdvance(plan, threatMap, effectiveParams);
 
     // Post-pass: Validate actions with lookahead (use deeper search for critical situations)
     this.validateActionsWithLookahead(plan, threatMap, effectiveParams);
@@ -7026,16 +7060,108 @@ class AIController {
     }
   }
 
-  // Pass 7: Control strategic chokepoints
+  // Pass 1: Strategic Allocation - Reserve units for economic/strategic purposes before combat
+  // This ensures the AI has a coherent strategy rather than just combat-first behavior
+  planStrategicAllocation(plan, params) {
+    const state = this.state;
+    const economicState = this.strategicContext?.economy;
+    const posture = params.posture || 'balanced';
+
+    // Determine how many infantry to reserve for captures based on economic situation
+    // Exclude units already assigned (e.g., from urgent factory capture)
+    const infantry = state.unitsOf(TEAM.AI).filter(u =>
+      !u.spent && u.hp > 0 && UnitTypes[u.type].canCapture && !plan.hasActionFor(u.id)
+    );
+
+    if (infantry.length === 0) return;
+
+    // Calculate reservation ratio based on economic state
+    let reserveRatio = 0.5;  // Default: reserve half for captures
+
+    if (economicState) {
+      if (economicState.advantage < -2) {
+        // Behind on economy - reserve more for captures
+        reserveRatio = 0.75;
+      } else if (economicState.advantage > 2) {
+        // Ahead on economy - can use more for combat
+        reserveRatio = 0.33;
+      }
+    }
+
+    // Posture adjustments
+    if (posture === 'economic') {
+      reserveRatio = Math.min(0.85, reserveRatio + 0.2);
+    } else if (posture === 'aggressive') {
+      reserveRatio = Math.max(0.25, reserveRatio - 0.2);
+    } else if (posture === 'desperate_defense') {
+      reserveRatio = 0.2;  // Need most units for defense
+    }
+
+    // Get top capture targets
+    const topTargets = this.objectivePlanner ? this.objectivePlanner.getTopTargets(10) : [];
+    if (topTargets.length === 0) return;
+
+    // Reserve infantry for high-value captures
+    const numToReserve = Math.max(1, Math.ceil(infantry.length * reserveRatio));
+    const reserved = new Set();
+
+    // Sort infantry by proximity to high-value targets
+    const infantryWithTargets = infantry.map(inf => {
+      let bestTarget = null;
+      let bestDist = Infinity;
+      let bestValue = 0;
+
+      for (const target of topTargets) {
+        const dist = hexDistance(inf, target);
+        // Prefer closer targets with higher value
+        const score = target.strategicValue / (dist + 1);
+        if (score > bestValue || (score === bestValue && dist < bestDist)) {
+          bestValue = score;
+          bestDist = dist;
+          bestTarget = target;
+        }
+      }
+
+      return { inf, bestTarget, bestDist, bestValue };
+    }).sort((a, b) => b.bestValue - a.bestValue);
+
+    // Reserve the best-positioned infantry
+    for (let i = 0; i < numToReserve && i < infantryWithTargets.length; i++) {
+      const { inf, bestTarget, bestDist } = infantryWithTargets[i];
+      // Only reserve if they can reasonably reach a target
+      if (bestTarget && bestDist <= 8) {
+        reserved.add(inf.id);
+      }
+    }
+
+    // Store reserved units for other passes to check
+    plan.reservedForCapture = reserved;
+  }
+
+  // Check if a unit is reserved for capture (called by attack passes)
+  isReservedForCapture(plan, unitId) {
+    return plan.reservedForCapture && plan.reservedForCapture.has(unitId);
+  }
+
+  // Pass 2: Control strategic chokepoints (moved earlier in priority)
   planChokepointControl(plan, threatMap, params) {
     const state = this.state;
     const strategicPoints = this.chokepoints.getStrategicChokepoints().slice(0, 5);
 
     if (strategicPoints.length === 0) return;
 
-    const units = state.unitsOf(TEAM.AI).filter(u =>
-      !u.spent && u.hp > 0 && !plan.hasActionFor(u.id)
+    // Get available units, preferring non-infantry for chokepoint duty
+    // (infantry should be reserved for captures)
+    const allUnits = state.unitsOf(TEAM.AI).filter(u =>
+      !u.spent && u.hp > 0 && !plan.hasActionFor(u.id) && !this.isReservedForCapture(plan, u.id)
     );
+
+    // Sort to prefer non-infantry units for chokepoint holding
+    const units = [...allUnits].sort((a, b) => {
+      const aIsInf = UnitTypes[a.type].canCapture ? 1 : 0;
+      const bIsInf = UnitTypes[b.type].canCapture ? 1 : 0;
+      return aIsInf - bIsInf;  // Non-infantry first
+    });
 
     // Prioritize holding chokepoints that are on the path to our HQ
     const aiHQ = this.getAIHQ();
@@ -7049,7 +7175,7 @@ class AIController {
       const occupant = state.unitAt(point.q, point.r);
       if (occupant && occupant.team === TEAM.AI) continue;
 
-      // Find a unit that can reach this chokepoint
+      // Find a unit that can reach this chokepoint (prefer non-infantry)
       for (const unit of units) {
         if (plan.hasActionFor(unit.id)) continue;
 
@@ -7059,7 +7185,9 @@ class AIController {
         if (canReach && !state.unitAt(point.q, point.r) && !plan.isPositionClaimed(point.q, point.r)) {
           const path = state.reconstructPath(reach.prev, { q: unit.q, r: unit.r }, point);
           const score = point.score * 3 + (8 - distToHQ) * 2;
-          plan.addAction(unit, point, null, path, score, 35);
+          // Higher priority for strategic chokepoints (65-75 based on proximity to HQ)
+          const chokePriority = 65 + Math.floor((8 - distToHQ) * 1.25);
+          plan.addAction(unit, point, null, path, score, chokePriority);
           break;
         }
       }
@@ -7255,7 +7383,7 @@ class AIController {
     }
   }
 
-  // Pass 1: Finish off wounded enemies (kill shots) + Capture interrupt priority
+  // Pass 4: Finish off wounded enemies (kill shots) + Capture interrupt priority
   planKillShots(plan, threatMap, params, killShotTargets) {
     const state = this.state;
 
@@ -7292,7 +7420,16 @@ class AIController {
     allTargets.sort((a, b) => b.priority - a.priority);
 
     for (const { enemy: target, priority: targetPriority } of allTargets) {
-      const aiUnits = state.unitsOf(TEAM.AI).filter(u => !u.spent && u.hp > 0 && !plan.hasActionFor(u.id));
+      // Check if this is a high-priority interrupt (enemy capturing our HQ/factory)
+      const isHighPriorityInterrupt = capturingEnemies.has(target.id) &&
+        (capturingEnemies.get(target.id).kind === 'hq' || capturingEnemies.get(target.id).kind === 'factory');
+
+      const aiUnits = state.unitsOf(TEAM.AI).filter(u => {
+        if (u.spent || u.hp <= 0 || plan.hasActionFor(u.id)) return false;
+        // Skip infantry reserved for capture, UNLESS this is a high-priority interrupt
+        if (!isHighPriorityInterrupt && this.isReservedForCapture(plan, u.id)) return false;
+        return true;
+      });
 
       for (const unit of aiUnits) {
         const reach = state.computeReachable(unit);
@@ -7310,15 +7447,19 @@ class AIController {
 
           // For capturing enemies, attack even if not a guaranteed kill
           const isCapturing = capturingEnemies.has(target.id);
-          const isKillShot = dmg >= target.hp;
+          // Use minimum damage for GUARANTEED kills (accounts for variance)
+          const isGuaranteedKill = preview.min >= target.hp;
+          // Use expected damage for LIKELY kills (may fail due to variance)
+          const isLikelyKill = dmg >= target.hp;
 
-          if (isKillShot || (isCapturing && dmg >= 3)) {
+          if (isGuaranteedKill || isLikelyKill || (isCapturing && dmg >= 3)) {
             const path = state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
-            const score = targetPriority * (isKillShot ? 15 : 8);
-            const actionPriority = isKillShot ? 100 : (isCapturing ? 95 : 50);
+            // Higher score/priority for guaranteed kills vs likely kills
+            const score = targetPriority * (isGuaranteedKill ? 15 : (isLikelyKill ? 12 : 8));
+            const actionPriority = isGuaranteedKill ? 100 : (isLikelyKill ? 90 : (isCapturing ? 95 : 50));
             plan.addAction(unit, tile, target.id, path, score, actionPriority);
 
-            if (isKillShot) {
+            if (isGuaranteedKill || isLikelyKill) {
               killShotTargets.add(target.id);  // Mark this target for death
             }
             break;
@@ -7357,7 +7498,7 @@ class AIController {
     return capturing;
   }
 
-  // Pass 2: Coordinate focus fire on single targets (with critical mass check)
+  // Pass 5: Coordinate focus fire on single targets (with critical mass check)
   planCombinedAttacks(plan, threatMap, params, killShotTargets) {
     const state = this.state;
     const enemies = state.enemyOf(TEAM.AI).filter(e => e.hp > 0);
@@ -7390,10 +7531,12 @@ class AIController {
       // Skip enemies already targeted for death by kill shots
       if (killShotTargets.has(enemy.id)) continue;
 
-      // Find all units that can attack this target
+      // Find all units that can attack this target (skip units reserved for captures)
       const attackers = [];
       const localClaimed = new Set();  // Track tiles claimed by attackers in this batch
-      const aiUnits = state.unitsOf(TEAM.AI).filter(u => !u.spent && u.hp > 0 && !plan.hasActionFor(u.id));
+      const aiUnits = state.unitsOf(TEAM.AI).filter(u =>
+        !u.spent && u.hp > 0 && !plan.hasActionFor(u.id) && !this.isReservedForCapture(plan, u.id)
+      );
 
       for (const unit of aiUnits) {
         const reach = state.computeReachable(unit);
@@ -7517,7 +7660,7 @@ class AIController {
     }
   }
 
-  // Pass 3: Position artillery for maximum coverage
+  // Pass 6: Position artillery for maximum coverage
   planArtillerySupport(plan, threatMap, params) {
     const state = this.state;
     const artillery = state.unitsOf(TEAM.AI).filter(u =>
@@ -7568,7 +7711,7 @@ class AIController {
     }
   }
 
-  // Pass 4: Capture strategic objectives (using strategic objective planner)
+  // Pass 3: Capture strategic objectives (using strategic objective planner)
   planCaptures(plan, params) {
     const state = this.state;
     const infantry = state.unitsOf(TEAM.AI).filter(u =>
@@ -7661,7 +7804,7 @@ class AIController {
     }
   }
 
-  // Pass 5: Move threatened units to safety (with coordinated retreat)
+  // Pass 7: Move threatened units to safety (with coordinated retreat)
   planDefensiveRetreats(plan, threatMap, params) {
     const state = this.state;
     const units = state.unitsOf(TEAM.AI).filter(u =>
@@ -7860,7 +8003,7 @@ class AIController {
     return candidates.length > 0 ? candidates[0] : aiHQ;
   }
 
-  // Pass 6: Advance remaining units toward objectives (with flanking setup + combined arms)
+  // Pass 8: Advance remaining units toward objectives (with flanking setup + combined arms)
   planAdvance(plan, threatMap, params) {
     const state = this.state;
     const units = state.unitsOf(TEAM.AI).filter(u =>
@@ -7891,8 +8034,9 @@ class AIController {
         const distToPlayerHQ = hexDistance(tile, playerHQ);
         const distToAIHQ = hexDistance(tile, aiHQ);
 
-        // Push toward player HQ
-        let score = (18 - distToPlayerHQ) * 0.8 * (params.aggression ?? 1.0);
+        // Push toward player HQ (use map diagonal for dynamic scaling)
+        const mapDiagonal = Math.max(state.width || 15, state.height || 15);
+        let score = (mapDiagonal - distToPlayerHQ) * 0.8 * (params.aggression ?? 1.0);
 
         // Terrain defense bonus
         score += terrDef * 1.5;
@@ -7933,6 +8077,28 @@ class AIController {
           const chokeScore = this.chokepoints.getChokeScore(tile.q, tile.r);
           if (chokeScore > 0) {
             score += chokeScore * 1.5;
+          }
+        }
+
+        // === PROACTIVE HEALING ===
+        // Damaged units should seek healing tiles even without immediate threat
+        if (unit.hp < 8) {
+          const tileKind = state.tileKind(tile.q, tile.r);
+          const tileOwner = state.tileOwner(tile.q, tile.r);
+
+          // Owned bases, factories, and HQ provide healing
+          if (tileKind && tileOwner === TEAM.AI) {
+            // Scale bonus by how damaged the unit is and its value
+            const damageLevel = (10 - unit.hp) / 10;  // 0.2 to 1.0
+            const valueMultiplier = ut.value / 3;     // Scale by unit importance
+            const healingBonus = damageLevel * valueMultiplier * 20;  // Up to ~35 for a heavily damaged HEAVY
+
+            score += healingBonus;
+
+            // Extra bonus if critically damaged (HP <= 4)
+            if (unit.hp <= 4) {
+              score += 15;
+            }
           }
         }
 
