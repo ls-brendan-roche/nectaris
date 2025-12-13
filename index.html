@@ -4813,17 +4813,24 @@ class Renderer3D {
   }
 
   // Trigger unit flinch animation
-  triggerFlinch(unitId, fromPos) {
+  triggerFlinch(unitId, fromPos, state) {
     const mesh = this.unitMeshes.get(unitId);
     if (!mesh) return;
+
+    // Compute correct position from state, not mesh (which might be mid-animation)
+    const unit = state.units.find(u => u.id === unitId);
+    const correctPos = unit
+      ? this.worldPosForTile(state, unit.q, unit.r)
+      : mesh.position.clone();
+
     const dir = new THREE.Vector3()
-      .subVectors(mesh.position, fromPos)
+      .subVectors(correctPos, fromPos)
       .normalize()
       .multiplyScalar(0.12);
     dir.y = 0;
     this.unitFlinches.set(unitId, {
       startTime: performance.now(),
-      originalPos: mesh.position.clone(),
+      originalPos: correctPos.clone(),
       offset: dir,
       duration: 200
     });
@@ -9245,7 +9252,7 @@ class GameController {
 
     if (damageToTarget > 0) {
       this.renderer.spawnDamageNumber(targetPos, damageToTarget, false, res.isCrit);
-      this.renderer.triggerFlinch(target.id, attackerPos);
+      this.renderer.triggerFlinch(target.id, attackerPos, this.state);
     }
 
     // Screen shake - enhanced for crits
@@ -9261,7 +9268,7 @@ class GameController {
         this.renderer.spawnExplosion(attackerPos, 0xffaa88);
         if (damageToAttacker > 0) {
           this.renderer.spawnDamageNumber(attackerPos, damageToAttacker, true);
-          this.renderer.triggerFlinch(attacker.id, targetPos);
+          this.renderer.triggerFlinch(attacker.id, targetPos, this.state);
         }
       }, 150);
     }
