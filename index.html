@@ -4928,7 +4928,7 @@ class UI {
     this.tooltip.style.top = `${top}px`;
   }
 
-  renderFront(progress, onStartMission, onContinueAutosave, hasAutosave){
+  renderFront(progress, onStartMission, onContinueAutosave, autosaveMissionId){
     this.progressText.innerHTML =
       `<span style="display:flex;align-items:center;gap:6px;">` +
       `<svg viewBox="0 0 24 24" style="width:14px;height:14px;fill:var(--accent)"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M16 11V7a4 4 0 00-8 0" stroke="var(--accent)" stroke-width="2" fill="none"/></svg>` +
@@ -4979,7 +4979,7 @@ class UI {
         <div class="mBtns">
           <button class="btn small good" ${locked?"disabled":""} data-action="start" data-id="${m.id}">Play</button>
           <button class="btn small" data-action="rules" data-id="${m.id}">Details</button>
-          ${hasAutosave? `<button class="btn small" data-action="continue" data-id="${m.id}">Continue</button>` : ``}
+          ${autosaveMissionId === m.id ? `<button class="btn small" data-action="continue" data-id="${m.id}">Continue</button>` : ``}
         </div>
       `;
       card.querySelectorAll("button").forEach(btn=>{
@@ -8144,12 +8144,12 @@ class GameController {
   refreshFront(){
     const progress = loadProgress();
     const autosave = loadAutosave();
-    const hasAutosave = !!autosave && autosave.missionId!=null;
+    const autosaveMissionId = (autosave && autosave.missionId!=null) ? autosave.missionId : null;
     this.ui.renderFront(
       progress,
       (id)=>{ this.startMissionById(id, false); },
       ()=>{ this.continueAutosave(); },
-      hasAutosave
+      autosaveMissionId
     );
     this.ui.setFrontVisible(true);
   }
