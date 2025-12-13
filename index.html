@@ -282,6 +282,95 @@
       #missions{grid-template-columns:1fr}
       #leftPanel{width:290px}
     }
+
+    /* Hide Cancel and Panel toggle by default (desktop) */
+    #btnCancel { display: none; }
+    #btnTogglePanel { display: none; }
+
+    /* Touch devices: larger tap targets */
+    @media (pointer: coarse) {
+      .btn {
+        min-height: 44px;
+        padding: 12px 16px;
+        font-size: 14px;
+      }
+      .btn.small {
+        min-height: 40px;
+        padding: 10px 14px;
+        font-size: 13px;
+      }
+      .tag {
+        font-size: 12px;
+        padding: 4px 8px;
+      }
+      .pill {
+        gap: 10px;
+      }
+      #btnCancel { display: inline-block; }
+    }
+
+    /* Tablet breakpoint */
+    @media (max-width: 1024px) {
+      #leftPanel { width: 280px; }
+      .topbar { flex-wrap: wrap; }
+    }
+
+    /* Phone landscape / small tablet */
+    @media (max-width: 768px) {
+      #leftPanel {
+        position: fixed;
+        left: 0;
+        top: 50px;
+        bottom: 0;
+        width: 280px;
+        transform: translateX(-100%);
+        transition: transform 0.25s ease;
+        z-index: 10;
+        background: rgba(8,12,20,0.95);
+        border-right: 1px solid var(--line);
+      }
+      #leftPanel.visible {
+        transform: translateX(0);
+      }
+      #btnTogglePanel { display: inline-block; }
+      .statGrid { grid-template-columns: 1fr; }
+      .topbar {
+        left: 8px;
+        right: 8px;
+      }
+    }
+
+    /* Phone portrait */
+    @media (max-width: 600px) {
+      #leftPanel {
+        width: 100%;
+        left: 0;
+        right: 0;
+        bottom: auto;
+        max-height: 55vh;
+        border-radius: 0 0 16px 16px;
+        border-right: none;
+        border-bottom: 1px solid var(--line);
+      }
+      #modal {
+        width: 100vw;
+        max-height: 100vh;
+        border-radius: 0;
+      }
+      .topbar .pill:first-child {
+        font-size: 12px;
+      }
+      #frontCard h1 {
+        font-size: 15px;
+      }
+    }
+
+    /* iOS Safari touch fixes */
+    #three canvas {
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
   </style>
 </head>
 
@@ -339,10 +428,12 @@
       </div>
 
       <div class="pill" style="gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+        <button class="btn small" id="btnTogglePanel">Panel</button>
         <button class="btn small" id="btnMissionSelect">Mission Select</button>
         <button class="btn small" id="btnRestart">Restart Mission</button>
         <button class="btn small" id="btnRules">Rules</button>
         <button class="btn small" id="btnUndo">Undo</button>
+        <button class="btn small danger" id="btnCancel">Cancel</button>
         <button class="btn small good" id="btnEndTurn">End Turn (E)</button>
       </div>
     </div>
@@ -370,6 +461,7 @@
             <button class="btn small" id="btnWait">Wait</button>
             <button class="btn small" id="btnAbility" style="display:none;" title="">Ability</button>
             <button class="btn small" id="btnProduce" style="display:none;">Produce</button>
+            <button class="btn small" id="btnInfo">Info</button>
           </div>
 
           <div class="divider"></div>
@@ -4398,6 +4490,12 @@ class UI {
     this.btnWait = getEl("btnWait");
     this.btnAbility = getEl("btnAbility");
     this.btnProduce = getEl("btnProduce");
+    this.btnInfo = getEl("btnInfo");
+
+    // Touch UI controls
+    this.btnCancel = getEl("btnCancel");
+    this.btnTogglePanel = getEl("btnTogglePanel");
+    this.leftPanel = getEl("leftPanel");
 
     this.produceMenu = getEl("produceMenu");
     this.produceButtons = getEl("produceButtons");
@@ -4437,10 +4535,34 @@ class UI {
   }
 
   showTooltip(x,y, html){
-    this.tooltip.style.left = `${x}px`;
-    this.tooltip.style.top = `${y}px`;
     this.tooltip.innerHTML = html;
     this.tooltip.classList.add("visible");
+
+    // Get tooltip dimensions after content is set
+    const tipW = this.tooltip.offsetWidth || 200;
+    const tipH = this.tooltip.offsetHeight || 100;
+    const viewW = window.innerWidth;
+    const viewH = window.innerHeight;
+    const pad = 10;
+
+    // Position with boundary checks to keep tooltip on screen
+    let left = x + 10;
+    let top = y + 15;
+
+    // Flip left if would overflow right edge
+    if (left + tipW > viewW - pad){
+      left = Math.max(pad, x - tipW - 10);
+    }
+    // Flip up if would overflow bottom edge
+    if (top + tipH > viewH - pad){
+      top = Math.max(pad, y - tipH - 10);
+    }
+    // Ensure not off left/top edges
+    if (left < pad) left = pad;
+    if (top < pad) top = pad;
+
+    this.tooltip.style.left = `${left}px`;
+    this.tooltip.style.top = `${top}px`;
   }
   hideTooltip(){
     this.tooltip.classList.remove("visible");
@@ -5474,6 +5596,13 @@ class GameController {
     this.undoSnapshot = null; // Full state snapshot for proper undo
     this.undoUnitId = null; // The unit ID that can be undone
 
+    // Touch state for tablet support
+    this.touchStartTime = 0;
+    this.touchStartPos = null;
+    this.touchHoldTimer = null;
+    this.isTouchDragging = false;
+    this.lastTouchCount = 0;
+
     this._bindFront();
     this._bindHUD();
     this._bindInput();
@@ -5623,6 +5752,26 @@ class GameController {
         if (this.state.gameOver) this.onGameOver();
       }
     });
+
+    // Cancel button (touch equivalent of right-click)
+    this.ui.btnCancel.addEventListener("click", () => this.cancel());
+
+    // Panel toggle for mobile (show/hide left panel)
+    this.ui.btnTogglePanel.addEventListener("click", () => {
+      this.ui.leftPanel.classList.toggle("visible");
+    });
+
+    // Info button - show details modal for selected entity
+    this.ui.btnInfo.addEventListener("click", () => {
+      if (!this.selection) return;
+      const tipHtml = this._buildTooltipHtml(this.selection);
+      if (tipHtml){
+        const title = this.selection.kind === "unit"
+          ? `${TEAM_NAME[this.selection.unit.team]} ${UnitTypes[this.selection.unit.type].full}`
+          : `${TerrainTypes[this.state.tAt(this.selection.q, this.selection.r)].name}`;
+        this.ui.showModal(title, tipHtml);
+      }
+    });
   }
 
   canProduceAt(q, r){
@@ -5675,6 +5824,15 @@ class GameController {
     dom.addEventListener("mouseleave", this._boundMouseLeave);
     dom.addEventListener("mousedown", this._boundMouseDown);
     dom.addEventListener("contextmenu", this._boundContextMenu);
+
+    // Touch handlers for tablet support
+    this._boundTouchStart = (e) => this.onTouchStart(e);
+    this._boundTouchMove = (e) => this.onTouchMove(e);
+    this._boundTouchEnd = (e) => this.onTouchEnd(e);
+
+    dom.addEventListener("touchstart", this._boundTouchStart, { passive: false });
+    dom.addEventListener("touchmove", this._boundTouchMove, { passive: false });
+    dom.addEventListener("touchend", this._boundTouchEnd, { passive: false });
   }
 
   _unbindInput(){
@@ -5683,6 +5841,11 @@ class GameController {
     if (this._boundMouseLeave) dom.removeEventListener("mouseleave", this._boundMouseLeave);
     if (this._boundMouseDown) dom.removeEventListener("mousedown", this._boundMouseDown);
     if (this._boundContextMenu) dom.removeEventListener("contextmenu", this._boundContextMenu);
+
+    // Touch cleanup
+    if (this._boundTouchStart) dom.removeEventListener("touchstart", this._boundTouchStart);
+    if (this._boundTouchMove) dom.removeEventListener("touchmove", this._boundTouchMove);
+    if (this._boundTouchEnd) dom.removeEventListener("touchend", this._boundTouchEnd);
   }
 
   _bindKeys(){
@@ -5713,6 +5876,105 @@ class GameController {
     if (k==="s") t.z += step;
     if (k==="a") t.x -= step;
     if (k==="d") t.x += step;
+  }
+
+  // Touch handlers for tablet support
+  clearTouchHoldTimer(){
+    if (this.touchHoldTimer){
+      clearTimeout(this.touchHoldTimer);
+      this.touchHoldTimer = null;
+    }
+  }
+
+  onTouchStart(e){
+    if (!this.state.mission) return;
+    if (this.blockInput) return;
+    if (this.ui.front.style.display !== "none") return;
+    if (this.ui.modalBackdrop.style.display === "flex") return;
+
+    const touches = e.touches;
+    this.lastTouchCount = touches.length;
+
+    // Two-finger tap = cancel (right-click equivalent)
+    if (touches.length === 2){
+      e.preventDefault();
+      this.cancel();
+      return;
+    }
+
+    if (touches.length !== 1) return;
+
+    const touch = touches[0];
+    this.touchStartTime = Date.now();
+    this.touchStartPos = { x: touch.clientX, y: touch.clientY };
+    this.isTouchDragging = false;
+
+    // Start long-press timer for tooltip (500ms)
+    this.touchHoldTimer = setTimeout(() => {
+      if (!this.isTouchDragging && this.touchStartPos){
+        this.showTouchTooltip(this.touchStartPos.x, this.touchStartPos.y);
+      }
+    }, 500);
+  }
+
+  onTouchMove(e){
+    if (!this.touchStartPos) return;
+
+    const touch = e.touches[0];
+    if (!touch) return;
+
+    const dx = touch.clientX - this.touchStartPos.x;
+    const dy = touch.clientY - this.touchStartPos.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+
+    // If moved more than 10px, consider it a drag (camera control via OrbitControls)
+    if (dist > 10){
+      this.isTouchDragging = true;
+      this.clearTouchHoldTimer();
+      this.ui.hideTooltip();
+    }
+  }
+
+  onTouchEnd(e){
+    this.clearTouchHoldTimer();
+
+    if (!this.touchStartPos){
+      return;
+    }
+
+    if (this.isTouchDragging){
+      this.touchStartPos = null;
+      return;
+    }
+
+    const elapsed = Date.now() - this.touchStartTime;
+
+    // Short tap (< 300ms) = click/select
+    if (elapsed < 300 && this.lastTouchCount === 1){
+      e.preventDefault();
+      const picked = this.renderer.pick(this.state, this.touchStartPos.x, this.touchStartPos.y);
+      if (picked){
+        if (picked.kind === "unit"){
+          this.onClickUnit(picked.unit);
+        } else if (picked.kind === "tile"){
+          this.onClickTile(picked.q, picked.r);
+        }
+      }
+    }
+
+    this.touchStartPos = null;
+    this.ui.hideTooltip();
+  }
+
+  showTouchTooltip(x, y){
+    const picked = this.renderer.pick(this.state, x, y);
+    if (!picked) return;
+
+    const tipHtml = this._buildTooltipHtml(picked);
+    if (tipHtml){
+      // Show tooltip offset above the finger
+      this.ui.showTooltip(x, y - 80, tipHtml);
+    }
   }
 
   showRules(){
@@ -5795,6 +6057,46 @@ class GameController {
     `;
   }
 
+  // Build tooltip HTML for a picked tile or unit (reused by mouse and touch)
+  _buildTooltipHtml(picked){
+    if (!picked) return "";
+
+    if (picked.kind === "tile"){
+      const tChar = this.state.tAt(picked.q, picked.r);
+      const t = TerrainTypes[tChar];
+      const occ = this.state.unitAt(picked.q, picked.r);
+      const kind = this.state.tileKind(picked.q, picked.r);
+      const owner = kind ? this.state.tileOwner(picked.q, picked.r) : null;
+      const cap = this.state.capture.get(keyQR(picked.q, picked.r));
+      return `
+        <div class="title">${t.name} <span class="muted">(${picked.q},${picked.r})</span></div>
+        <div class="line">Defense: +${t.def} • Move cost varies</div>
+        ${kind ? `<div class="line">${kind.toUpperCase()} • Owner: ${owner===null?"Neutral":TEAM_NAME[owner]}</div>` : ``}
+        ${cap && cap.team!==null && (owner===null || owner!==cap.team) ? `<div class="line">Capture: ${TEAM_NAME[cap.team]} CP ${cap.cp}/10</div>` : ``}
+        ${occ ? `<div class="line">Occupied: ${TEAM_NAME[occ.team]} ${UnitTypes[occ.type].name}#${occ.id} (HP ${occ.hp})</div>` : ``}
+        <div class="mini">
+          <span class="tag">${tChar}</span>
+          ${t.capturable?`<span class="tag warn">Capturable</span>`:""}
+          ${tChar==="W"?`<span class="tag bad">Impassable*</span>`:""}
+        </div>
+      `;
+    } else if (picked.kind === "unit"){
+      const u = picked.unit;
+      const ut = UnitTypes[u.type];
+      const terr = TerrainTypes[this.state.tAt(u.q, u.r)];
+      return `
+        <div class="title">${TEAM_NAME[u.team]} ${ut.full} #${u.id}</div>
+        <div class="line">HP ${u.hp}/10 • Move ${ut.move} (${ut.moveType.toUpperCase()})</div>
+        <div class="line">${ut.direct?"Direct":"Indirect"} range ${ut.minR}-${ut.maxR} • Terrain: ${terr.name} (Def +${terr.def})</div>
+        <div class="mini">
+          <span class="tag">${ut.name}</span>
+          <span class="tag">${u.spent?"Spent":"Ready"}</span>
+        </div>
+      `;
+    }
+    return "";
+  }
+
   onMouseMove(e){
     if (!this.state.mission) return;
     const picked = this.renderer.pick(this.state, e.clientX, e.clientY);
@@ -5807,44 +6109,13 @@ class GameController {
     }
 
     // tooltip
-    let tipHtml = "";
-    if (picked.kind==="tile"){
-      const tChar=this.state.tAt(picked.q, picked.r);
-      const t=TerrainTypes[tChar];
-      const occ=this.state.unitAt(picked.q, picked.r);
-      const kind=this.state.tileKind(picked.q, picked.r);
-      const owner = kind ? this.state.tileOwner(picked.q, picked.r) : null;
-      const cap = this.state.capture.get(keyQR(picked.q, picked.r));
-      tipHtml = `
-        <div class="title">${t.name} <span class="muted">(${picked.q},${picked.r})</span></div>
-        <div class="line">Defense: +${t.def} • Move cost varies</div>
-        ${kind ? `<div class="line">${kind.toUpperCase()} • Owner: ${owner===null?"Neutral":TEAM_NAME[owner]}</div>` : ``}
-        ${cap && cap.team!==null && (owner===null || owner!==cap.team) ? `<div class="line">Capture: ${TEAM_NAME[cap.team]} CP ${cap.cp}/10</div>` : ``}
-        ${occ ? `<div class="line">Occupied: ${TEAM_NAME[occ.team]} ${UnitTypes[occ.type].name}#${occ.id} (HP ${occ.hp})</div>` : ``}
-        <div class="mini">
-          <span class="tag">${tChar}</span>
-          ${t.capturable?`<span class="tag warn">Capturable</span>`:""}
-          ${tChar==="W"?`<span class="tag bad">Impassable*</span>`:""}
-        </div>
-      `;
-      // Produce button when selecting tile
-      if (this.selection?.kind==="tile" && this.selection.q===picked.q && this.selection.r===picked.r){
-        this.ui.btnProduce.style.display = this.canProduceAt(picked.q, picked.r) ? "inline-block":"none";
-      }
-    } else if (picked.kind==="unit"){
-      const u=picked.unit;
-      const ut=UnitTypes[u.type];
-      const terr=TerrainTypes[this.state.tAt(u.q, u.r)];
-      tipHtml = `
-        <div class="title">${TEAM_NAME[u.team]} ${ut.full} #${u.id}</div>
-        <div class="line">HP ${u.hp}/10 • Move ${ut.move} (${ut.moveType.toUpperCase()})</div>
-        <div class="line">${ut.direct?"Direct":"Indirect"} range ${ut.minR}-${ut.maxR} • Terrain: ${terr.name} (Def +${terr.def})</div>
-        <div class="mini">
-          <span class="tag">${ut.name}</span>
-          <span class="tag">${u.spent?"Spent":"Ready"}</span>
-        </div>
-      `;
+    const tipHtml = this._buildTooltipHtml(picked);
+
+    // Produce button when selecting tile
+    if (picked.kind === "tile" && this.selection?.kind==="tile" && this.selection.q===picked.q && this.selection.r===picked.r){
+      this.ui.btnProduce.style.display = this.canProduceAt(picked.q, picked.r) ? "inline-block":"none";
     }
+
     this.ui.showTooltip(e.clientX, e.clientY, tipHtml);
 
     // damage preview when targeting
