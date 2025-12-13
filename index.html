@@ -5738,7 +5738,7 @@ class GameController {
       <ul>
         <li>Player goes first. Each turn: gain income, then act with units, then <code>End Turn</code>.</li>
         <li>Each unit acts once per turn: <b>move</b> (optional) + <b>attack</b> (optional) or <b>Wait</b>.</li>
-        <li>Attacks are deterministic: the damage preview is exact.</li>
+        <li>Some units have <b>Abilities</b> (button appears when selected). Abilities have cooldowns.</li>
       </ul>
 
       <h3>Terrain</h3>
@@ -5748,23 +5748,24 @@ class GameController {
         <li>Capturable tiles: <b>Base</b>, <b>Factory</b>, <b>HQ</b>.</li>
       </ul>
 
-      <h3>Units</h3>
+      <h3>Units & Abilities</h3>
       <ul>
-        <li><b>INF</b>: moves 3 (foot), range 1, can capture.</li>
-        <li><b>RECON</b>: moves 6 (wheel), range 1, fast.</li>
-        <li><b>TANK</b>: moves 5 (tread), range 1, strong direct.</li>
-        <li><b>HEAVY</b>: moves 4 (tread), range 1, stronger direct.</li>
-        <li><b>ARTY</b>: moves 4 (tread), range 2–3, indirect; <b>does not counterattack</b> (assumed classic behavior).</li>
-        <li><b>AA</b>: moves 4 (tread), range 1, good vs armor (air units omitted in this version).</li>
+        <li><b>INF</b>: moves 3, range 1, can capture. <i>Dig In</i>: +2 defense, skip movement.</li>
+        <li><b>RECON</b>: moves 6, range 1, fast. <i>Spot</i>: mark enemies for +20% ARTY damage.</li>
+        <li><b>TANK</b>: moves 5, range 1, strong direct.</li>
+        <li><b>HEAVY</b>: moves 4, range 1, armored. <i>Overrun</i>: move through enemy INF.</li>
+        <li><b>ARTY</b>: moves 4, range 2–3, indirect (no counter). <i>Barrage</i>: fire twice at −30%.</li>
+        <li><b>AA</b>: moves 4, range 1, anti-armor.</li>
       </ul>
 
-      <h3>Combat (deterministic)</h3>
+      <h3>Combat</h3>
       <ul>
-        <li>Base damage depends on attacker/target type. Final damage:
-          <code>floor(Base × (AttackerHP/10) × (1 - 0.07×TargetTerrainDef))</code>.
-        </li>
-        <li><b>Counterattack</b>: if the defender is a direct-fire unit and the attacker is in its range, it counters immediately.</li>
-        <li>No line-of-sight blocking (assumed).</li>
+        <li><b>Damage</b> = Base × (HP/10) × TerrainMod × TacticalMods × Variance (±15%).</li>
+        <li><b>Flanking</b>: +15/25/35% with 2/3/4 allies adjacent to target.</li>
+        <li><b>Combined Arms</b>: INF+TANK, TANK+AA, ARTY+RECON grant +15-25%.</li>
+        <li><b>Elevation</b>: +10% when attacking from higher terrain.</li>
+        <li><b>Critical Hit</b>: 10% chance (+50% dmg) when flanking or elevated.</li>
+        <li><b>Counterattack</b>: surviving direct-fire defenders counter immediately.</li>
       </ul>
 
       <h3>Capture, Income, Production</h3>
@@ -5789,8 +5790,7 @@ class GameController {
       </ul>
 
       <div class="warnBox">
-        Assumptions made to keep this single-file campaign tight: no fog-of-war, no air/naval units, no LOS blocking.
-        The mechanics are consistent and fully implemented as described.
+        Damage preview shows range (min-max) and active modifiers. Position units to maximize flanking and synergies!
       </div>
     `;
   }
