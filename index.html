@@ -5287,6 +5287,617 @@ class ThreatMap {
   isUnitThreatened(unit) {
     return this.getThreat(unit.q, unit.r) >= unit.hp * 0.5;
   }
+
+  // Get total threat to a hypothetical position (for move planning)
+  getPositionalThreat(q, r, unitType) {
+    // Calculate threat if a unit of given type were at this position
+    const state = this.state;
+    const enemies = state.enemyOf(this.forTeam);
+    let totalThreat = 0;
+
+    for (const enemy of enemies) {
+      if (enemy.hp <= 0) continue;
+      const enemyForCalc = { ...enemy, movementUsed: 0 };
+      const reach = state.computeReachable(enemyForCalc);
+      const ut = UnitTypes[enemy.type];
+
+      for (const tile of reach.tiles) {
+        const dist = hexDistance(tile, { q, r });
+        if (dist >= ut.minR && dist <= ut.maxR) {
+          // Create a mock unit to calculate damage
+          const mockUnit = { type: unitType, hp: 10, q, r, team: this.forTeam };
+          const preview = state.computeDamage(enemy, mockUnit, tile, { preview: true });
+          totalThreat = Math.max(totalThreat, preview.expected);
+          break; // Only count best attack position per enemy
+        }
+      }
+    }
+    return totalThreat;
+  }
+}
+
+/* =========================
+   AI Influence Map (Territory Control)
+   ========================= */
+class InfluenceMap {
+  constructor(state, team) {
+    this.state = state;
+    this.team = team;
+    this.influence = new Map();  // keyQR -> { ours, theirs, control }
+    this.build();
+  }
+
+  build() {
+    const state = this.state;
+
+    // Calculate influence for all tiles on the map
+    for (const [key] of state.grid.entries()) {
+      const coords = parseKeyQR(key);
+      if (!coords) continue;
+      const { q, r } = coords;
+
+      let ourInfluence = 0;
+      let theirInfluence = 0;
+
+      // Calculate influence from all units
+      for (const unit of state.units) {
+        if (unit.hp <= 0) continue;
+
+        const dist = hexDistance(unit, { q, r });
+        const ut = UnitTypes[unit.type];
+
+        // Influence decays with distance, weighted by unit value and mobility
+        const maxReach = ut.move + ut.maxR;
+        if (dist <= maxReach) {
+          const strength = ut.value * (1 - dist / (maxReach + 1)) * (unit.hp / 10);
+
+          if (unit.team === this.team) {
+            ourInfluence += strength;
+          } else {
+            theirInfluence += strength;
+          }
+        }
+      }
+
+      this.influence.set(key, {
+        ours: ourInfluence,
+        theirs: theirInfluence,
+        control: ourInfluence - theirInfluence
+      });
+    }
+  }
+
+  getInfluence(q, r) {
+    return this.influence.get(keyQR(q, r)) || { ours: 0, theirs: 0, control: 0 };
+  }
+
+  // Get territory control: positive = we control, negative = they control
+  getControl(q, r) {
+    const inf = this.getInfluence(q, r);
+    return inf.control;
+  }
+
+  // Check if position is contested (both sides have significant influence)
+  isContested(q, r) {
+    const inf = this.getInfluence(q, r);
+    return inf.ours > 1 && inf.theirs > 1;
+  }
+
+  // Check if position is in our territory
+  isOurTerritory(q, r) {
+    return this.getControl(q, r) > 2;
+  }
+
+  // Check if position is in enemy territory
+  isEnemyTerritory(q, r) {
+    return this.getControl(q, r) < -2;
+  }
+
+  // Find the front line (contested tiles)
+  getFrontLine() {
+    const frontLine = [];
+    for (const [key, inf] of this.influence.entries()) {
+      if (Math.abs(inf.control) < 3 && (inf.ours > 0.5 || inf.theirs > 0.5)) {
+        const coords = parseKeyQR(key);
+        if (coords) frontLine.push(coords);
+      }
+    }
+    return frontLine;
+  }
+}
+
+/* =========================
+   AI Chokepoint Analyzer
+   ========================= */
+class ChokepointAnalyzer {
+  constructor(state) {
+    this.state = state;
+    this.chokepoints = new Map();  // keyQR -> chokepoint score
+    this.analyze();
+  }
+
+  analyze() {
+    const state = this.state;
+
+    // Analyze each tile for chokepoint characteristics
+    for (const [key, terrain] of state.grid.entries()) {
+      if (TerrainTypes[terrain]?.impassable) continue;
+
+      const coords = parseKeyQR(key);
+      if (!coords) continue;
+      const { q, r } = coords;
+
+      // Count passable neighbors
+      const neighbors = hexNeighbors(q, r);
+      let passableNeighbors = 0;
+      let blockedNeighbors = 0;
+
+      for (const n of neighbors) {
+        if (!state.inBounds(n.q, n.r)) {
+          blockedNeighbors++;
+          continue;
+        }
+        const nTerrain = state.tAt(n.q, n.r);
+        if (TerrainTypes[nTerrain]?.impassable) {
+          blockedNeighbors++;
+        } else {
+          passableNeighbors++;
+        }
+      }
+
+      // Chokepoint score: higher when fewer passable neighbors
+      // Also consider terrain defense value
+      const terrDef = TerrainTypes[terrain]?.def || 0;
+      let chokeScore = 0;
+
+      // Narrow passages (2-3 passable neighbors) are chokepoints
+      if (passableNeighbors <= 3 && blockedNeighbors >= 2) {
+        chokeScore = (6 - passableNeighbors) * 2 + terrDef;
+      }
+
+      // Bridges and narrow land crossings
+      if (this.isBridgeOrCrossing(q, r)) {
+        chokeScore += 5;
+      }
+
+      if (chokeScore > 0) {
+        this.chokepoints.set(key, chokeScore);
+      }
+    }
+  }
+
+  isBridgeOrCrossing(q, r) {
+    const state = this.state;
+    const neighbors = hexNeighbors(q, r);
+
+    // Check for water on opposite sides (bridge pattern)
+    let waterCount = 0;
+
+    for (const n of neighbors) {
+      if (!state.inBounds(n.q, n.r)) continue;
+      const terrain = state.tAt(n.q, n.r);
+      if (terrain === 'W') {
+        waterCount++;
+      }
+    }
+
+    // Bridge: water on 2+ sides
+    return waterCount >= 2;
+  }
+
+  getChokeScore(q, r) {
+    return this.chokepoints.get(keyQR(q, r)) || 0;
+  }
+
+  isChokepoint(q, r) {
+    return this.getChokeScore(q, r) > 3;
+  }
+
+  getStrategicChokepoints() {
+    const points = [];
+    for (const [key, score] of this.chokepoints.entries()) {
+      if (score >= 4) {
+        const coords = parseKeyQR(key);
+        if (coords) points.push({ ...coords, score });
+      }
+    }
+    return points.sort((a, b) => b.score - a.score);
+  }
+}
+
+/* =========================
+   AI Enemy Movement Predictor
+   ========================= */
+class EnemyMovementPredictor {
+  constructor(state, team) {
+    this.state = state;
+    this.team = team;  // The AI's team
+    this.predictions = new Map();  // unitId -> { likelyPositions: [{q, r, probability}] }
+    this.predict();
+  }
+
+  predict() {
+    const state = this.state;
+    const enemies = state.enemyOf(this.team);
+
+    for (const enemy of enemies) {
+      if (enemy.hp <= 0) continue;
+
+      const predictions = this.predictUnitMovement(enemy);
+      this.predictions.set(enemy.id, predictions);
+    }
+  }
+
+  predictUnitMovement(enemy) {
+    const state = this.state;
+    const ut = UnitTypes[enemy.type];
+    const enemyForCalc = { ...enemy, movementUsed: 0 };
+    const reach = state.computeReachable(enemyForCalc);
+
+    const aiHQ = this.getAIHQ();
+    const playerHQ = this.getPlayerHQ();
+    const aiUnits = state.unitsOf(this.team);
+
+    const positions = [];
+
+    for (const tile of reach.tiles) {
+      let score = 0;
+
+      // Enemy likely to move toward AI HQ (especially infantry)
+      const distToAIHQ = hexDistance(tile, aiHQ);
+      if (enemy.type === "INF" && ut.canCapture) {
+        score += (15 - distToAIHQ) * 3;  // Strong pull toward HQ for capturing
+      } else {
+        score += (15 - distToAIHQ) * 0.5;
+      }
+
+      // Enemy likely to attack valuable AI units
+      for (const aiUnit of aiUnits) {
+        const dist = hexDistance(tile, aiUnit);
+        if (dist >= ut.minR && dist <= ut.maxR) {
+          // Can attack from this position
+          const preview = state.computeDamage(enemy, aiUnit, tile, { preview: true });
+          score += preview.expected * UnitTypes[aiUnit.type].value * 0.5;
+        }
+      }
+
+      // Terrain preference (defensive)
+      const terrDef = TerrainTypes[state.tAt(tile.q, tile.r)]?.def || 0;
+      score += terrDef * 2;
+
+      // Avoid staying in place if not advantageous
+      if (tile.q === enemy.q && tile.r === enemy.r) {
+        score -= 1;
+      }
+
+      positions.push({ q: tile.q, r: tile.r, score });
+    }
+
+    // Sort by score and normalize to probabilities
+    positions.sort((a, b) => b.score - a.score);
+
+    // Take top 5 likely positions
+    const topPositions = positions.slice(0, 5);
+    const totalScore = topPositions.reduce((sum, p) => sum + Math.max(0, p.score), 0.01);
+
+    return {
+      likelyPositions: topPositions.map(p => ({
+        q: p.q,
+        r: p.r,
+        probability: Math.max(0, p.score) / totalScore
+      }))
+    };
+  }
+
+  getAIHQ() {
+    const off = this.state.mission.ai.hq;
+    return offsetToAxial(off.x, off.y);
+  }
+
+  getPlayerHQ() {
+    const off = this.state.mission.player.hq;
+    return offsetToAxial(off.x, off.y);
+  }
+
+  // Get probability that an enemy will be at a given position
+  getEnemyProbabilityAt(q, r) {
+    let totalProb = 0;
+    for (const [unitId, pred] of this.predictions.entries()) {
+      for (const pos of pred.likelyPositions) {
+        if (pos.q === q && pos.r === r) {
+          totalProb += pos.probability;
+        }
+      }
+    }
+    return Math.min(1, totalProb);
+  }
+
+  // Get which enemies are likely to attack a given position
+  getThreatsToPosition(q, r) {
+    const threats = [];
+    const state = this.state;
+
+    for (const [unitId, pred] of this.predictions.entries()) {
+      const enemy = state.units.find(u => u.id === unitId);
+      if (!enemy || enemy.hp <= 0) continue;
+
+      const ut = UnitTypes[enemy.type];
+
+      for (const pos of pred.likelyPositions) {
+        const dist = hexDistance(pos, { q, r });
+        if (dist >= ut.minR && dist <= ut.maxR) {
+          threats.push({
+            unit: enemy,
+            fromPosition: pos,
+            probability: pos.probability
+          });
+          break;
+        }
+      }
+    }
+
+    return threats;
+  }
+}
+
+/* =========================
+   AI Expectimax Search (For Critical Decisions)
+   ========================= */
+class ExpectimaxSearch {
+  constructor(state, team, maxDepth = 2) {
+    this.state = state;
+    this.team = team;
+    this.maxDepth = maxDepth;
+    this.nodeCount = 0;
+    this.maxNodes = 5000;  // Limit for performance
+  }
+
+  // Evaluate a game state from the AI's perspective
+  evaluateState(state) {
+    const aiUnits = state.unitsOf(this.team);
+    const playerUnits = state.enemyOf(this.team);
+
+    let score = 0;
+
+    // Material advantage (unit values weighted by HP)
+    for (const unit of aiUnits) {
+      score += UnitTypes[unit.type].value * (unit.hp / 10) * 100;
+    }
+    for (const unit of playerUnits) {
+      score -= UnitTypes[unit.type].value * (unit.hp / 10) * 100;
+    }
+
+    // Position advantage (distance to objectives)
+    const aiHQ = this.getAIHQ(state);
+    const playerHQ = this.getPlayerHQ(state);
+
+    for (const unit of aiUnits) {
+      const distToPlayerHQ = hexDistance(unit, playerHQ);
+      score += (15 - distToPlayerHQ) * 2;
+
+      // Terrain defense bonus
+      const terrDef = TerrainTypes[state.tAt(unit.q, unit.r)]?.def || 0;
+      score += terrDef * 5;
+    }
+
+    for (const unit of playerUnits) {
+      const distToAIHQ = hexDistance(unit, aiHQ);
+      score -= (15 - distToAIHQ) * 3;  // Enemy proximity is more threatening
+
+      // Infantry near HQ is very dangerous
+      if (unit.type === "INF" && distToAIHQ <= 2) {
+        score -= 50;
+      }
+    }
+
+    // Capture progress
+    for (const [key, cap] of state.capture.entries()) {
+      const coords = parseKeyQR(key);
+      if (!coords) continue;
+      const kind = state.tileKind(coords.q, coords.r);
+      if (cap.team === this.team && cap.cp < 10) {
+        score += (10 - cap.cp) * (kind === "hq" ? 20 : 5);
+      } else if (cap.team !== this.team && cap.team !== null && cap.cp < 10) {
+        score -= (10 - cap.cp) * (kind === "hq" ? 30 : 5);
+      }
+    }
+
+    // Game over states
+    if (state.gameOver) {
+      if (state.winner === this.team) return 10000;
+      else return -10000;
+    }
+
+    return score;
+  }
+
+  getAIHQ(state) {
+    const off = state.mission.ai.hq;
+    return offsetToAxial(off.x, off.y);
+  }
+
+  getPlayerHQ(state) {
+    const off = state.mission.player.hq;
+    return offsetToAxial(off.x, off.y);
+  }
+
+  // Generate possible actions for a unit
+  generateActions(state, unit) {
+    const actions = [];
+    const ut = UnitTypes[unit.type];
+    const reach = state.computeReachable(unit);
+
+    // Move-only actions
+    for (const tile of reach.tiles) {
+      if (state.unitAt(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+
+      // Attack actions from this position
+      const enemies = state.enemyOf(unit.team);
+      let hasAttack = false;
+
+      for (const enemy of enemies) {
+        if (enemy.hp <= 0) continue;
+        const dist = hexDistance(tile, enemy);
+        if (dist >= ut.minR && dist <= ut.maxR) {
+          actions.push({
+            type: "attack",
+            unit: unit,
+            moveTo: { q: tile.q, r: tile.r },
+            target: enemy
+          });
+          hasAttack = true;
+        }
+      }
+
+      // Move-only if no attack available
+      if (!hasAttack) {
+        actions.push({
+          type: "move",
+          unit: unit,
+          moveTo: { q: tile.q, r: tile.r }
+        });
+      }
+    }
+
+    // If no moves possible, stay in place
+    if (actions.length === 0) {
+      actions.push({
+        type: "wait",
+        unit: unit,
+        moveTo: { q: unit.q, r: unit.r }
+      });
+    }
+
+    return actions;
+  }
+
+  // Clone game state for simulation
+  cloneState(state) {
+    const cloned = new GameState();
+    cloned.fromSave(state.toSave());
+    return cloned;
+  }
+
+  // Apply an action to a cloned state
+  applyAction(state, action) {
+    const unit = state.units.find(u => u.id === action.unit.id);
+    if (!unit || unit.hp <= 0) return;
+
+    // Move
+    unit.q = action.moveTo.q;
+    unit.r = action.moveTo.r;
+
+    // Attack
+    if (action.type === "attack" && action.target) {
+      const target = state.units.find(u => u.id === action.target.id);
+      if (target && target.hp > 0) {
+        const preview = state.computeDamage(unit, target, action.moveTo, { preview: true });
+        // Use expected damage for simulation
+        target.hp = Math.max(0, target.hp - preview.expected);
+
+        // Counter damage if applicable
+        if (target.hp > 0 && UnitTypes[unit.type].direct) {
+          const counterPreview = state.computeCounterDamage(unit, target, action.moveTo, { preview: true });
+          unit.hp = Math.max(0, unit.hp - (counterPreview.expected || 0));
+        }
+      }
+    }
+
+    unit.spent = true;
+  }
+
+  // Expectimax search - returns { score, action }
+  expectimax(state, depth, isMaxPlayer, alpha = -Infinity, beta = Infinity) {
+    this.nodeCount++;
+
+    // Terminal conditions
+    if (depth === 0 || state.gameOver || this.nodeCount >= this.maxNodes) {
+      return { score: this.evaluateState(state), action: null };
+    }
+
+    const currentTeam = isMaxPlayer ? this.team : (this.team === TEAM.AI ? TEAM.PLAYER : TEAM.AI);
+    const units = state.unitsOf(currentTeam).filter(u => !u.spent && u.hp > 0);
+
+    if (units.length === 0) {
+      // No units to move, evaluate
+      return { score: this.evaluateState(state), action: null };
+    }
+
+    // For simplicity, just consider the first unspent unit
+    const unit = units[0];
+    const actions = this.generateActions(state, unit);
+
+    // Limit actions for performance
+    const sampledActions = actions.slice(0, 8);
+
+    if (isMaxPlayer) {
+      // MAX node - AI choosing
+      let bestScore = -Infinity;
+      let bestAction = null;
+
+      for (const action of sampledActions) {
+        const cloned = this.cloneState(state);
+        this.applyAction(cloned, action);
+
+        const result = this.expectimax(cloned, depth - 1, false, alpha, beta);
+
+        if (result.score > bestScore) {
+          bestScore = result.score;
+          bestAction = action;
+        }
+
+        alpha = Math.max(alpha, bestScore);
+        if (beta <= alpha) break;  // Pruning
+      }
+
+      return { score: bestScore, action: bestAction };
+    } else {
+      // CHANCE/MIN node - Player's response (we use expected value)
+      // Since we don't know player's exact choice, use weighted average
+      let totalScore = 0;
+
+      for (const action of sampledActions) {
+        const cloned = this.cloneState(state);
+        this.applyAction(cloned, action);
+
+        const result = this.expectimax(cloned, depth - 1, true, alpha, beta);
+        totalScore += result.score;
+      }
+
+      const avgScore = sampledActions.length > 0 ? totalScore / sampledActions.length : this.evaluateState(state);
+      return { score: avgScore, action: null };
+    }
+  }
+
+  // Evaluate a specific action using expectimax
+  evaluateAction(action) {
+    this.nodeCount = 0;
+    const cloned = this.cloneState(this.state);
+    this.applyAction(cloned, action);
+
+    // Evaluate opponent's best response
+    const result = this.expectimax(cloned, this.maxDepth - 1, false);
+    return result.score;
+  }
+
+  // Find best action for a unit using expectimax
+  findBestAction(unit) {
+    this.nodeCount = 0;
+    const actions = this.generateActions(this.state, unit);
+
+    let bestScore = -Infinity;
+    let bestAction = null;
+
+    for (const action of actions.slice(0, 10)) {
+      const score = this.evaluateAction(action);
+      if (score > bestScore) {
+        bestScore = score;
+        bestAction = action;
+      }
+    }
+
+    return { action: bestAction, score: bestScore };
+  }
 }
 
 /* =========================
@@ -5406,18 +6017,155 @@ class AIController {
     const plan = new AITurnPlan();
     const killShotTargets = new Set();  // Track enemies targeted for kill shots
 
+    // Build strategic analysis components
+    const influenceMap = new InfluenceMap(this.state, TEAM.AI);
+    const chokepoints = new ChokepointAnalyzer(this.state);
+    const enemyPredictor = new EnemyMovementPredictor(this.state, TEAM.AI);
+
+    // Store for use by planning passes
+    this.influenceMap = influenceMap;
+    this.chokepoints = chokepoints;
+    this.enemyPredictor = enemyPredictor;
+
     // Pre-pass: Ability usage
     this.planAbilityUsage(threatMap, params);
 
     // Priority passes (order matters!)
-    this.planKillShots(plan, threatMap, params, killShotTargets);      // 1. Finish wounded enemies
+    this.planKillShots(plan, threatMap, params, killShotTargets);      // 1. Finish wounded enemies + capture interrupts
     this.planCombinedAttacks(plan, threatMap, params, killShotTargets); // 2. Focus fire coordination
     this.planArtillerySupport(plan, threatMap, params); // 3. Position indirect fire
     this.planCaptures(plan, params);                   // 4. Strategic objectives
-    this.planDefensiveRetreats(plan, threatMap, params); // 5. Move threatened units
-    this.planAdvance(plan, threatMap, params);         // 6. Push remaining units
+    this.planDefensiveRetreats(plan, threatMap, params); // 5. Move threatened units (enhanced)
+    this.planAdvance(plan, threatMap, params);         // 6. Push remaining units (with flanking setup)
+    this.planChokepointControl(plan, threatMap, params); // 7. Control strategic chokepoints
+
+    // Post-pass: Validate actions with lookahead
+    this.validateActionsWithLookahead(plan, threatMap);
 
     return plan;
+  }
+
+  // Pass 7: Control strategic chokepoints
+  planChokepointControl(plan, threatMap, params) {
+    const state = this.state;
+    const strategicPoints = this.chokepoints.getStrategicChokepoints().slice(0, 5);
+
+    if (strategicPoints.length === 0) return;
+
+    const units = state.unitsOf(TEAM.AI).filter(u =>
+      !u.spent && u.hp > 0 && !plan.hasActionFor(u.id)
+    );
+
+    // Prioritize holding chokepoints that are on the path to our HQ
+    const aiHQ = this.getAIHQ();
+
+    for (const point of strategicPoints) {
+      // Check if this chokepoint is between enemy and our HQ
+      const distToHQ = hexDistance(point, aiHQ);
+      if (distToHQ > 8) continue;  // Only care about nearby chokepoints
+
+      // Check if already occupied
+      const occupant = state.unitAt(point.q, point.r);
+      if (occupant && occupant.team === TEAM.AI) continue;
+
+      // Find a unit that can reach this chokepoint
+      for (const unit of units) {
+        if (plan.hasActionFor(unit.id)) continue;
+
+        const reach = state.computeReachable(unit);
+        const canReach = reach.tiles.some(t => t.q === point.q && t.r === point.r);
+
+        if (canReach && !state.unitAt(point.q, point.r)) {
+          const path = state.reconstructPath(reach.prev, { q: unit.q, r: unit.r }, point);
+          const score = point.score * 3 + (8 - distToHQ) * 2;
+          plan.addAction(unit, point, null, path, score, 35);
+          break;
+        }
+      }
+    }
+  }
+
+  // Validate planned actions with single-ply lookahead
+  validateActionsWithLookahead(plan, threatMap) {
+    const state = this.state;
+    const actionsToRemove = [];
+
+    for (let i = 0; i < plan.actions.length; i++) {
+      const action = plan.actions[i];
+      const unit = state.units.find(u => u.id === action.unitId);
+      if (!unit) continue;
+
+      // Skip validation for high-priority guaranteed kills
+      if (action.priority >= 100) continue;
+
+      // Check if this action would result in catastrophic loss
+      const catastropheScore = this.evaluateActionRisk(action, unit, threatMap);
+
+      if (catastropheScore < -50) {
+        // This action is too risky, mark for removal
+        actionsToRemove.push(i);
+      }
+    }
+
+    // Remove risky actions (in reverse order to preserve indices)
+    for (let i = actionsToRemove.length - 1; i >= 0; i--) {
+      const idx = actionsToRemove[i];
+      const removedAction = plan.actions[idx];
+      plan.plannedUnits.delete(removedAction.unitId);
+      plan.claimedPositions.delete(keyQR(removedAction.to.q, removedAction.to.r));
+      plan.actions.splice(idx, 1);
+    }
+  }
+
+  // Evaluate risk of an action using expectimax-lite
+  evaluateActionRisk(action, unit, threatMap) {
+    const state = this.state;
+    const ut = UnitTypes[unit.type];
+    let riskScore = 0;
+
+    // Estimate threat at destination
+    const futureThreat = threatMap.getPositionalThreat(action.to.q, action.to.r, unit.type);
+
+    // Would we die at this position?
+    if (futureThreat >= unit.hp) {
+      riskScore -= ut.value * 100;  // Very bad - likely death
+    } else if (futureThreat >= unit.hp * 0.7) {
+      riskScore -= ut.value * 30;  // Risky - heavy damage
+    }
+
+    // Is this a favorable trade if we're attacking?
+    if (action.attackTargetId) {
+      const target = state.units.find(u => u.id === action.attackTargetId);
+      if (target) {
+        const preview = state.computeDamage(unit, target, action.to, { preview: true });
+        const expectedKill = preview.expected >= target.hp;
+
+        if (expectedKill) {
+          riskScore += UnitTypes[target.type].value * 50;  // Kill is good
+        } else {
+          riskScore += preview.expected * UnitTypes[target.type].value * 2;
+        }
+
+        // Factor in counter damage
+        if (ut.direct) {
+          const counterPreview = state.computeCounterDamage(unit, target, action.to, { preview: true });
+          const counterDmg = counterPreview.expected || 0;
+          riskScore -= counterDmg * ut.value * 3;
+        }
+      }
+    }
+
+    // Position value (terrain defense, influence)
+    const terrDef = TerrainTypes[state.tAt(action.to.q, action.to.r)]?.def || 0;
+    riskScore += terrDef * 5;
+
+    // Influence map bonus
+    if (this.influenceMap) {
+      const control = this.influenceMap.getControl(action.to.q, action.to.r);
+      riskScore += control * 2;
+    }
+
+    return riskScore;
   }
 
   // Pre-pass: Use abilities strategically
@@ -5486,15 +6234,39 @@ class AIController {
     }
   }
 
-  // Pass 1: Finish off wounded enemies (kill shots)
+  // Pass 1: Finish off wounded enemies (kill shots) + Capture interrupt priority
   planKillShots(plan, threatMap, params, killShotTargets) {
     const state = this.state;
-    const enemies = state.enemyOf(TEAM.AI).filter(e => e.hp > 0 && e.hp < 10);
 
-    // Sort wounded enemies by value (kill high-value targets first)
-    enemies.sort((a, b) => UnitTypes[b.type].value - UnitTypes[a.type].value);
+    // First, identify enemies actively capturing our tiles (HIGHEST priority)
+    const capturingEnemies = this.findCapturingEnemies();
 
-    for (const target of enemies) {
+    // Combine and score enemies - capturing enemies get massive priority boost
+    const allTargets = [];
+
+    for (const enemy of state.enemyOf(TEAM.AI).filter(e => e.hp > 0)) {
+      let priority = UnitTypes[enemy.type].value;
+
+      // Massive boost for enemies capturing our tiles
+      if (capturingEnemies.has(enemy.id)) {
+        const captureInfo = capturingEnemies.get(enemy.id);
+        priority += 100;  // Base capture interrupt priority
+        if (captureInfo.kind === "hq") priority += 200;  // HQ capture is critical
+        else if (captureInfo.kind === "factory") priority += 50;
+      }
+
+      // Boost for wounded enemies we can kill
+      if (enemy.hp < 10) {
+        priority += (10 - enemy.hp) * 2;  // More wounded = higher priority
+      }
+
+      allTargets.push({ enemy, priority });
+    }
+
+    // Sort by priority
+    allTargets.sort((a, b) => b.priority - a.priority);
+
+    for (const { enemy: target, priority: targetPriority } of allTargets) {
       const aiUnits = state.unitsOf(TEAM.AI).filter(u => !u.spent && u.hp > 0 && !plan.hasActionFor(u.id));
 
       for (const unit of aiUnits) {
@@ -5510,12 +6282,20 @@ class AIController {
 
           const preview = state.computeDamage(unit, target, tile, {preview:true});
           const dmg = preview.expected;
-          if (dmg >= target.hp) {
-            // This is a kill shot!
+
+          // For capturing enemies, attack even if not a guaranteed kill
+          const isCapturing = capturingEnemies.has(target.id);
+          const isKillShot = dmg >= target.hp;
+
+          if (isKillShot || (isCapturing && dmg >= 3)) {
             const path = state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
-            const score = UnitTypes[target.type].value * 15;
-            plan.addAction(unit, tile, target.id, path, score, 100);
-            killShotTargets.add(target.id);  // Mark this target for death
+            const score = targetPriority * (isKillShot ? 15 : 8);
+            const actionPriority = isKillShot ? 100 : (isCapturing ? 95 : 50);
+            plan.addAction(unit, tile, target.id, path, score, actionPriority);
+
+            if (isKillShot) {
+              killShotTargets.add(target.id);  // Mark this target for death
+            }
             break;
           }
         }
@@ -5523,6 +6303,33 @@ class AIController {
         if (plan.hasActionFor(unit.id)) break;
       }
     }
+  }
+
+  // Find enemy infantry actively capturing AI tiles
+  findCapturingEnemies() {
+    const state = this.state;
+    const capturing = new Map();  // unitId -> { kind, progress }
+
+    for (const [key, cap] of state.capture.entries()) {
+      // If enemy is capturing one of our tiles (or neutral)
+      if (cap.team === TEAM.PLAYER && cap.cp < 10) {
+        const coords = parseKeyQR(key);
+        if (!coords) continue;
+
+        const owner = state.tileOwner(coords.q, coords.r);
+        // Only care if it's our tile or neutral
+        if (owner !== TEAM.PLAYER) {
+          // Find the infantry on this tile
+          const inf = state.unitAt(coords.q, coords.r);
+          if (inf && inf.team === TEAM.PLAYER && inf.type === "INF") {
+            const kind = state.tileKind(coords.q, coords.r);
+            capturing.set(inf.id, { kind, progress: 10 - cap.cp, q: coords.q, r: coords.r });
+          }
+        }
+      }
+    }
+
+    return capturing;
   }
 
   // Pass 2: Coordinate focus fire on single targets
@@ -5720,20 +6527,56 @@ class AIController {
     }
   }
 
-  // Pass 5: Move threatened units to safety
+  // Pass 5: Move threatened units to safety (enhanced for damaged unit preservation)
   planDefensiveRetreats(plan, threatMap, params) {
     const state = this.state;
     const units = state.unitsOf(TEAM.AI).filter(u =>
       !u.spent && u.hp > 0 && !plan.hasActionFor(u.id)
     );
 
-    for (const unit of units) {
+    // Sort units by retreat priority (damaged high-value units first)
+    const unitsWithPriority = units.map(unit => {
+      const ut = UnitTypes[unit.type];
       const currentThreat = threatMap.getThreat(unit.q, unit.r);
 
-      // Only retreat if seriously threatened (>60% HP at risk)
-      if (currentThreat <= unit.hp * 0.6) continue;
+      // Calculate retreat priority based on:
+      // 1. Unit value - protect expensive units
+      // 2. Damage taken - preserve wounded units
+      // 3. Threat level - units in danger
+
+      const valueWeight = ut.value * 10;
+      const damageWeight = (10 - unit.hp) * 5;  // More damaged = higher priority
+      const threatWeight = (currentThreat / unit.hp) * 20;
+
+      // Special bonus for wounded high-value units
+      const preservationBonus = (unit.hp < 7 && ut.value >= 3) ? 30 : 0;
+
+      return {
+        unit,
+        currentThreat,
+        retreatPriority: valueWeight + damageWeight + threatWeight + preservationBonus
+      };
+    }).sort((a, b) => b.retreatPriority - a.retreatPriority);
+
+    for (const { unit, currentThreat } of unitsWithPriority) {
+      const ut = UnitTypes[unit.type];
+
+      // Dynamic retreat threshold based on unit value
+      // High-value units retreat more readily when damaged
+      const baseThreshold = 0.6;
+      const valueAdjustment = (ut.value - 2) * 0.05;  // Higher value = lower threshold
+      const damageAdjustment = (unit.hp < 7) ? 0.1 : 0;  // Wounded units retreat more easily
+      const retreatThreshold = Math.max(0.3, baseThreshold - valueAdjustment - damageAdjustment);
+
+      // Should this unit consider retreating?
+      const shouldRetreat = currentThreat > unit.hp * retreatThreshold ||
+                           (unit.hp <= 4 && currentThreat > 0) ||  // Critically wounded always retreat if any threat
+                           (ut.value >= 4 && unit.hp <= 6 && currentThreat > unit.hp * 0.4);  // Protect expensive units
+
+      if (!shouldRetreat) continue;
 
       const reach = state.computeReachable(unit);
+      const aiHQ = this.getAIHQ();
 
       let bestTile = null;
       let bestScore = -Infinity;
@@ -5745,9 +6588,36 @@ class AIController {
 
         const newThreat = threatMap.getThreat(tile.q, tile.r);
         const terrDef = TerrainTypes[state.tAt(tile.q, tile.r)]?.def ?? 0;
+        const tileKind = state.tileKind(tile.q, tile.r);
 
-        // Score: threat reduction + terrain defense
-        const score = (currentThreat - newThreat) * 2 + terrDef * 3;
+        // Score: threat reduction + terrain defense + healing potential
+        let score = (currentThreat - newThreat) * 2 + terrDef * 3;
+
+        // Bonus for moving to healing tiles (base/factory/HQ)
+        if (unit.hp < 10 && tileKind && state.tileOwner(tile.q, tile.r) === TEAM.AI) {
+          score += 15;  // Strong incentive to heal
+        }
+
+        // Bonus for moving toward HQ if critically wounded
+        if (unit.hp <= 4) {
+          const distToHQ = hexDistance(tile, aiHQ);
+          score += (10 - distToHQ) * 0.5;
+        }
+
+        // Factor in influence - prefer retreating to safe territory
+        if (this.influenceMap) {
+          const control = this.influenceMap.getControl(tile.q, tile.r);
+          if (control > 0) {
+            score += control * 1.5;  // Bonus for friendly territory
+          }
+        }
+
+        // Factor in predicted enemy movement
+        if (this.enemyPredictor) {
+          const futureThreats = this.enemyPredictor.getThreatsToPosition(tile.q, tile.r);
+          const predictedThreat = futureThreats.reduce((sum, t) => sum + t.probability * 3, 0);
+          score -= predictedThreat * 2;  // Avoid positions enemies are likely to attack
+        }
 
         if (score > bestScore) {
           bestScore = score;
@@ -5756,14 +6626,18 @@ class AIController {
         }
       }
 
-      // Only retreat if we actually improve our position
-      if (bestTile && bestScore > 3) {
-        plan.addAction(unit, bestTile, null, bestPath, bestScore, 40);
+      // Adjust minimum score threshold based on unit value
+      const minScoreThreshold = ut.value >= 4 ? 1 : 3;
+
+      if (bestTile && bestScore > minScoreThreshold) {
+        // Higher priority for valuable/damaged units
+        const retreatPriority = 40 + Math.floor(ut.value * 2) + (unit.hp < 5 ? 10 : 0);
+        plan.addAction(unit, bestTile, null, bestPath, bestScore, retreatPriority);
       }
     }
   }
 
-  // Pass 6: Advance remaining units toward objectives
+  // Pass 6: Advance remaining units toward objectives (with flanking setup + combined arms)
   planAdvance(plan, threatMap, params) {
     const state = this.state;
     const units = state.unitsOf(TEAM.AI).filter(u =>
@@ -5773,9 +6647,12 @@ class AIController {
     const playerHQ = this.getPlayerHQ();
     const aiHQ = this.getAIHQ();
     const hqThreat = this.assessHQThreat();
+    const enemies = state.enemyOf(TEAM.AI).filter(e => e.hp > 0);
+    const aiUnits = state.unitsOf(TEAM.AI).filter(u => u.hp > 0);
 
     for (const unit of units) {
       const reach = state.computeReachable(unit);
+      const ut = UnitTypes[unit.type];
 
       let bestTile = null;
       let bestScore = -Infinity;
@@ -5804,6 +6681,37 @@ class AIController {
           score += (8 - distToAIHQ) * 2.5;
         }
 
+        // === NEW: Flanking Setup Scoring ===
+        // Score positions that enable flanking attacks on enemies next turn
+        const flankingPotential = this.calculateFlankingPotential(tile, unit, enemies, aiUnits, plan);
+        score += flankingPotential * 8;
+
+        // === NEW: Combined Arms Clustering ===
+        // Score positions that maintain synergy pairs
+        const clusterScore = this.calculateCombinedArmsCluster(tile, unit, aiUnits);
+        score += clusterScore * 4;
+
+        // === NEW: Influence Map Bonus ===
+        // Prefer positions in contested territory (front line)
+        if (this.influenceMap) {
+          const inf = this.influenceMap.getInfluence(tile.q, tile.r);
+          if (this.influenceMap.isContested(tile.q, tile.r)) {
+            score += 3;  // Bonus for front-line positions
+          }
+          // Small bonus for pushing into enemy territory
+          if (inf.control < 0 && inf.control > -5) {
+            score += 2;
+          }
+        }
+
+        // === NEW: Chokepoint Bonus ===
+        if (this.chokepoints) {
+          const chokeScore = this.chokepoints.getChokeScore(tile.q, tile.r);
+          if (chokeScore > 0) {
+            score += chokeScore * 1.5;
+          }
+        }
+
         if (score > bestScore) {
           bestScore = score;
           bestTile = tile;
@@ -5817,7 +6725,84 @@ class AIController {
     }
   }
 
-  // ========== Production Planning ==========
+  // Calculate how many enemies this position could help flank next turn
+  calculateFlankingPotential(tile, unit, enemies, allies, plan) {
+    let potential = 0;
+    const ut = UnitTypes[unit.type];
+
+    for (const enemy of enemies) {
+      const distToEnemy = hexDistance(tile, enemy);
+
+      // Would be adjacent to enemy - enables flanking
+      if (distToEnemy === 1) {
+        // Count how many allies could attack this enemy (simplified check)
+        let alliesCanAttack = 0;
+        for (const ally of allies) {
+          if (ally.id === unit.id) continue;
+          if (ally.spent) continue;
+
+          const allyType = UnitTypes[ally.type];
+          const allyDist = hexDistance(ally, enemy);
+
+          // Check if ally can attack this enemy now
+          if (allyDist >= allyType.minR && allyDist <= allyType.maxR) {
+            alliesCanAttack++;
+          }
+          // Or could potentially reach attack range (simplified: use move + range)
+          else if (!plan.hasActionFor(ally.id) && allyDist <= allyType.move + allyType.maxR) {
+            alliesCanAttack += 0.3;  // Partial credit for potential reach
+          }
+        }
+
+        // More potential if we enable flanking (2+ adjacent = pincer)
+        if (alliesCanAttack >= 1) {
+          potential += 0.15 * alliesCanAttack;
+        }
+      }
+
+      // Within attack range next turn - enables combined fire
+      if (distToEnemy >= ut.minR && distToEnemy <= ut.maxR + ut.move) {
+        potential += 0.05 * UnitTypes[enemy.type].value;
+      }
+    }
+
+    return potential;
+  }
+
+  // Calculate combined arms clustering bonus
+  calculateCombinedArmsCluster(tile, unit, allies) {
+    let clusterScore = 0;
+    const unitType = unit.type;
+
+    // Define ideal partner types for combined arms
+    const synergyPartners = {
+      INF: ["TANK", "HEAVY"],  // INF benefits from armor support
+      TANK: ["INF", "AA"],     // TANK synergizes with INF and AA
+      HEAVY: ["INF", "AA"],    // HEAVY synergizes with INF and AA
+      ARTY: ["RECON"],         // ARTY benefits from RECON spotting
+      AA: ["TANK", "HEAVY", "ARTY"],  // AA supports heavy units
+      RECON: ["ARTY", "TANK"], // RECON supports artillery and spotting
+    };
+
+    const partners = synergyPartners[unitType] || [];
+
+    for (const ally of allies) {
+      if (ally.id === unit.id) continue;
+      if (!partners.includes(ally.type)) continue;
+
+      const dist = hexDistance(tile, ally);
+      const supportRange = SUPPORT_RANGE[ally.type] || 3;
+
+      // Bonus for staying within support range of synergy partners
+      if (dist <= supportRange) {
+        clusterScore += (supportRange - dist + 1) * 0.2;
+      }
+    }
+
+    return clusterScore;
+  }
+
+  // ========== Production Planning (Strategic) ==========
 
   planProduction(params) {
     const state = this.state;
@@ -5850,38 +6835,92 @@ class AIController {
       recon: army.filter(u => u.type === "RECON").length,
     };
 
+    const enemyComposition = {
+      inf: enemy.filter(u => u.type === "INF").length,
+      tank: enemy.filter(u => u.type === "TANK").length,
+      heavy: enemy.filter(u => u.type === "HEAVY").length,
+      arty: enemy.filter(u => u.type === "ARTY").length,
+      aa: enemy.filter(u => u.type === "AA").length,
+      recon: enemy.filter(u => u.type === "RECON").length,
+    };
+
     const enemyHeavy = enemy.filter(u => UnitTypes[u.type].armor === "heavy").length;
+
+    // Calculate army value differential
+    const ourValue = army.reduce((sum, u) => sum + UnitTypes[u.type].value * (u.hp / 10), 0);
+    const theirValue = enemy.reduce((sum, u) => sum + UnitTypes[u.type].value * (u.hp / 10), 0);
+    const valueDiff = ourValue - theirValue;
+
+    // Strategic analysis
+    const isLosingMaterial = valueDiff < -5;
+    const isWinningMaterial = valueDiff > 5;
+    const needsCapturePressure = enemyComposition.inf > composition.inf && state.turn > 5;
 
     // Build priority queue
     const priority = [];
 
-    // Emergency: HQ threatened
+    // Emergency: HQ threatened - build defenders immediately
     if (hqThreat.urgent) {
-      priority.push({ type: "TANK", weight: 15, reason: "HQ defense" });
-      priority.push({ type: "AA", weight: 12, reason: "HQ defense" });
+      priority.push({ type: "TANK", weight: 20, reason: "HQ defense" });
+      priority.push({ type: "AA", weight: 18, reason: "HQ defense" });
+      // Also consider infantry to recapture if we lose HQ
+      priority.push({ type: "INF", weight: 15, reason: "HQ recovery" });
     }
 
-    // Need infantry for captures
-    const wantInf = composition.inf < Math.max(MIN_INFANTRY_COUNT, Math.floor(state.turn / 2) + 1);
-    if (wantInf) {
-      priority.push({ type: "INF", weight: 10, reason: "capture capability" });
+    // Counter enemy composition
+    // Heavy armor counters - prioritize if enemy has heavies
+    if (enemyHeavy > composition.aa) {
+      priority.push({ type: "AA", weight: 14, reason: "counter heavy" });
     }
 
-    // Counter enemy heavy armor
-    if (enemyHeavy > composition.aa + composition.heavy) {
-      priority.push({ type: "AA", weight: 8, reason: "counter heavy" });
+    // Counter enemy artillery with mobile units
+    if (enemyComposition.arty > 0 && composition.recon + composition.tank < enemyComposition.arty * 2) {
+      priority.push({ type: "RECON", weight: 12, reason: "counter artillery" });
+      priority.push({ type: "TANK", weight: 11, reason: "counter artillery" });
     }
 
-    // Artillery for indirect support
+    // Need infantry for captures - especially if falling behind or winning
+    const wantInf = composition.inf < Math.max(MIN_INFANTRY_COUNT, Math.floor(state.turn / 3) + 1);
+    if (wantInf || needsCapturePressure) {
+      const infWeight = needsCapturePressure ? 13 : 10;
+      priority.push({ type: "INF", weight: infWeight, reason: "capture capability" });
+    }
+
+    // Artillery for indirect support - very valuable if we have spotters
     if (composition.arty < 2 && params.prodFocus > 0.5) {
-      priority.push({ type: "ARTY", weight: 7, reason: "indirect support" });
+      const artyWeight = composition.recon > 0 ? 12 : 7;  // More valuable with spotters
+      priority.push({ type: "ARTY", weight: artyWeight, reason: "indirect support" });
     }
 
-    // General army building
-    if (state.funds[team] > 12000 && params.prodFocus > 0.8) {
-      priority.push({ type: "HEAVY", weight: 5, reason: "power" });
+    // RECON for spotting if we have artillery
+    if (composition.recon < 1 && composition.arty > 0) {
+      priority.push({ type: "RECON", weight: 9, reason: "spotting support" });
+    }
+
+    // Strategic army building based on game state
+    if (isLosingMaterial) {
+      // Need to rebuild - favor cost-effective units
+      priority.push({ type: "TANK", weight: 8, reason: "rebuild army" });
+      priority.push({ type: "AA", weight: 7, reason: "rebuild army" });
+    } else if (isWinningMaterial) {
+      // Can afford power units - press advantage
+      if (state.funds[team] >= 12000) {
+        priority.push({ type: "HEAVY", weight: 10, reason: "press advantage" });
+      }
+      priority.push({ type: "TANK", weight: 6, reason: "press advantage" });
     } else {
-      priority.push({ type: "TANK", weight: 5, reason: "versatile" });
+      // Balanced production
+      if (state.funds[team] > 12000 && params.prodFocus > 0.8) {
+        priority.push({ type: "HEAVY", weight: 6, reason: "power" });
+      } else {
+        priority.push({ type: "TANK", weight: 6, reason: "versatile" });
+      }
+    }
+
+    // Combined arms consideration - ensure balance
+    const totalCombat = composition.tank + composition.heavy + composition.aa;
+    if (totalCombat > 0 && composition.inf < totalCombat * 0.5) {
+      priority.push({ type: "INF", weight: 5, reason: "combined arms balance" });
     }
 
     // Fallbacks
@@ -5892,10 +6931,12 @@ class AIController {
     // Sort by weight
     priority.sort((a, b) => b.weight - a.weight);
 
-    // Build units
+    // Build units - may build more if we have lots of funds
+    const maxBuilds = Math.min(factories.length, state.funds[team] >= 15000 ? 3 : 2);
     let builds = 0;
+
     for (const f of factories) {
-      if (builds >= 2) break;
+      if (builds >= maxBuilds) break;
       if (state.funds[team] < 1000) break;
 
       let choice = null;
@@ -5912,6 +6953,11 @@ class AIController {
       const nu = state.addUnit(choice, team, f.q, f.r, true);
       state.addLog(`AI produced ${UnitTypes[choice].name}#${nu.id} at (${f.q},${f.r}).`, "info");
       builds++;
+
+      // Slightly reduce weight of the type we just built to encourage variety
+      const builtEntry = priority.find(p => p.type === choice);
+      if (builtEntry) builtEntry.weight -= 2;
+      priority.sort((a, b) => b.weight - a.weight);
     }
   }
 
