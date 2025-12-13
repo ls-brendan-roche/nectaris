@@ -915,17 +915,37 @@ import { OrbitControls } from "https://unpkg.com/three@0.160.0/examples/jsm/cont
 
 const TEAM = { PLAYER:0, AI:1 };
 const TEAM_NAME = ["Player","AI"];
-const TEAM_COLOR = [0x4aa3ff, 0xff5a6a];
+
+// Centralized color constants
+const COLORS = {
+  TEAM: [0x4aa3ff, 0xff5a6a],  // Player blue, AI red
+  TERRAIN: {
+    PLAINS: 0x2b5f34, FOREST: 0x24522d, MOUNTAIN: 0x4b4f55,
+    ROAD: 0x5b4b3a, WATER: 0x12324f, BASE: 0x2f6f4f,
+    FACTORY: 0x2f6b72, HQ: 0x5a3b64
+  },
+  METAL: { PLAYER: 0x3a5a7a, AI: 0x6a3a3a, DARK: 0x2a2a2a },
+  BUILDING: {
+    HQ: 0x5a4070, HQ_ACCENT: 0x7a5090,
+    FACTORY: 0x2a6570, FACTORY_ACCENT: 0x3a8590,
+    BASE: 0x2a6050, BASE_ACCENT: 0x3a8070
+  },
+  FOG: 0x0a0e14,
+  TILE_OWNER: { PLAYER: 0x0b2a44, AI: 0x3a0f16 }
+};
+
+// Legacy alias for backward compatibility
+const TEAM_COLOR = COLORS.TEAM;
 
 const TerrainTypes = {
-  P: { name:"Plains",  def:0, h:0.10, color:0x2b5f34 },
-  F: { name:"Forest",  def:1, h:0.18, color:0x24522d },
-  M: { name:"Mountain",def:2, h:0.33, color:0x4b4f55 },
-  R: { name:"Road",    def:0, h:0.08, color:0x5b4b3a },
-  W: { name:"Water",   def:0, h:-0.02,color:0x12324f, impassable:true },
-  B: { name:"Base",    def:1, h:0.10, color:0x2f6f4f, capturable:true, income:1000, kind:"base" },
-  X: { name:"Factory", def:1, h:0.10, color:0x2f6b72, capturable:true, income:1000, kind:"factory" },
-  H: { name:"HQ",      def:2, h:0.12, color:0x5a3b64, capturable:true, income:1000, kind:"hq" },
+  P: { name:"Plains",  def:0, h:0.10, color:COLORS.TERRAIN.PLAINS },
+  F: { name:"Forest",  def:1, h:0.18, color:COLORS.TERRAIN.FOREST },
+  M: { name:"Mountain",def:2, h:0.33, color:COLORS.TERRAIN.MOUNTAIN },
+  R: { name:"Road",    def:0, h:0.08, color:COLORS.TERRAIN.ROAD },
+  W: { name:"Water",   def:0, h:-0.02,color:COLORS.TERRAIN.WATER, impassable:true },
+  B: { name:"Base",    def:1, h:0.10, color:COLORS.TERRAIN.BASE, capturable:true, income:1000, kind:"base" },
+  X: { name:"Factory", def:1, h:0.10, color:COLORS.TERRAIN.FACTORY, capturable:true, income:1000, kind:"factory" },
+  H: { name:"HQ",      def:2, h:0.12, color:COLORS.TERRAIN.HQ, capturable:true, income:1000, kind:"hq" },
 };
 
 const HEALING_CONFIG = {
@@ -1395,6 +1415,21 @@ function parseKeyQR(key) {
   return { q, r };
 }
 
+// Helper to iterate over all tiles in a state's grid
+function forEachTile(state, callback) {
+  for (const [key, terrain] of state.grid.entries()) {
+    const coords = parseKeyQR(key);
+    if (coords) callback(coords.q, coords.r, terrain, key);
+  }
+}
+
+// Helper to render stat rows as HTML
+function renderStatRows(rows) {
+  return rows.map(([k,v]) =>
+    `<div class="stat"><span class="muted">${k}</span><span>${v}</span></div>`
+  ).join("");
+}
+
 // === Hex Grid Utilities ===
 // This game uses THREE coordinate systems for hex grids:
 // 1. AXIAL (q, r): Primary internal storage format. Used by grid Map, unit positions.
@@ -1560,6 +1595,29 @@ class GameState {
   }
   setTileOwner(q,r,team){
     this.owners.set(keyQR(q,r), team);
+  }
+
+  // Query methods to reduce raw grid iteration
+  getAllFactories(team = null) {
+    const factories = [];
+    for (const [key, terrain] of this.grid.entries()) {
+      if (terrain !== 'X') continue;
+      const coords = parseKeyQR(key);
+      if (!coords) continue;
+      if (team !== null && this.tileOwner(coords.q, coords.r) !== team) continue;
+      factories.push({ q: coords.q, r: coords.r });
+    }
+    return factories;
+  }
+
+  getCapturableTiles() {
+    const tiles = [];
+    for (const [key, terrain] of this.grid.entries()) {
+      if (!TerrainTypes[terrain]?.capturable) continue;
+      const coords = parseKeyQR(key);
+      if (coords) tiles.push({ q: coords.q, r: coords.r, terrain, kind: TerrainTypes[terrain].kind });
+    }
+    return tiles;
   }
 
   unitAt(q,r){
@@ -2867,9 +2925,9 @@ class ProceduralTextureFactory {
       case 'B':
       case 'X':
       case 'H': texSet = this.createConcreteTexture(variant); break;
-      case 'metal_player': texSet = this.createMetalTexture(0x3a5a7a, 0.25, variant); break;
-      case 'metal_ai': texSet = this.createMetalTexture(0x6a3a3a, 0.3, variant); break;
-      case 'metal_dark': texSet = this.createMetalTexture(0x2a2a2a, 0.15, variant); break;
+      case 'metal_player': texSet = this.createMetalTexture(COLORS.METAL.PLAYER, 0.25, variant); break;
+      case 'metal_ai': texSet = this.createMetalTexture(COLORS.METAL.AI, 0.3, variant); break;
+      case 'metal_dark': texSet = this.createMetalTexture(COLORS.METAL.DARK, 0.15, variant); break;
       default: texSet = this.createGrassTexture(variant);
     }
 
@@ -2893,7 +2951,7 @@ class Renderer3D {
     this.container = container;
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.Fog(0x0a0e14, 28, 70);
+    this.scene.fog = new THREE.Fog(COLORS.FOG, 28, 70);
 
     this.camera = new THREE.PerspectiveCamera(55, 1, 0.1, 200);
     this.camera.position.set(16, 22, 22);
@@ -3439,8 +3497,8 @@ class Renderer3D {
     const isFactory = terrain === 'X';
 
     // Base colors
-    const buildingColor = isHQ ? 0x5a4070 : (isFactory ? 0x2a6570 : 0x2a6050);
-    const accentColor = isHQ ? 0x7a5090 : (isFactory ? 0x3a8590 : 0x3a8070);
+    const buildingColor = isHQ ? COLORS.BUILDING.HQ : (isFactory ? COLORS.BUILDING.FACTORY : COLORS.BUILDING.BASE);
+    const accentColor = isHQ ? COLORS.BUILDING.HQ_ACCENT : (isFactory ? COLORS.BUILDING.FACTORY_ACCENT : COLORS.BUILDING.BASE_ACCENT);
 
     // PBR materials
     const buildingMat = new THREE.MeshStandardMaterial({
@@ -4292,8 +4350,8 @@ class Renderer3D {
       const [q, r] = key.split(",").map(Number);
       const own = state.tileOwner(q, r);
       tileMesh.material.emissive = new THREE.Color(0x000000);
-      if (own===TEAM.PLAYER) tileMesh.material.emissive.setHex(0x0b2a44);
-      if (own===TEAM.AI) tileMesh.material.emissive.setHex(0x3a0f16);
+      if (own===TEAM.PLAYER) tileMesh.material.emissive.setHex(COLORS.TILE_OWNER.PLAYER);
+      if (own===TEAM.AI) tileMesh.material.emissive.setHex(COLORS.TILE_OWNER.AI);
     }
   }
 
@@ -5137,7 +5195,7 @@ class UI {
       // Only show facility ownership if on a capturable tile
       if (kind) rows.push(["On", owner===null ? "Neutral" : TEAM_NAME[owner]]);
 
-      this.selStats.innerHTML = rows.map(([k,v])=>`<div class="stat"><span class="muted">${k}</span><span>${v}</span></div>`).join("");
+      this.selStats.innerHTML = renderStatRows(rows);
 
       // Context line: only show meaningful info
       if (kind && cap && cap.team!==null && (owner===null || owner!==cap.team)){
@@ -5190,7 +5248,7 @@ class UI {
       if (t.capturable) rows.push(["Income", `+${t.income}/turn`]);
       if (unitHere) rows.push(["Unit", `${UnitTypes[unitHere.type].name}`]);
 
-      this.selStats.innerHTML = rows.map(([k,v])=>`<div class="stat"><span class="muted">${k}</span><span>${v}</span></div>`).join("");
+      this.selStats.innerHTML = renderStatRows(rows);
 
       // Context: capture progress
       if (cap && cap.team!==null && (owner===null || owner!==cap.team)){
