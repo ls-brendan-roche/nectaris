@@ -106,10 +106,13 @@
     .panel h3{margin:0 0 6px 0;font-size:13px;letter-spacing:.2px;color:#cfe0ff}
     .muted{color:var(--muted)}
     .statGrid{
-      display:grid; grid-template-columns:1fr 1fr; gap:6px 10px; margin-top:6px;
+      display:flex; flex-wrap:wrap; gap:4px 0; margin-top:6px;
       font-size:12px;
     }
-    .stat{display:flex;justify-content:space-between;gap:10px;border-bottom:1px dashed rgba(255,255,255,.08);padding-bottom:4px}
+    .stat{display:flex;gap:5px;padding:2px 0;}
+    .stat::after{content:'•';color:rgba(255,255,255,.2);margin:0 8px;}
+    .stat:last-child::after{display:none;}
+    .stat .muted{font-size:11px;}
     .tag{
       font-size:11px; padding:2px 6px; border-radius:999px;
       border:1px solid rgba(255,255,255,.12);
@@ -120,12 +123,12 @@
     .tag.bad{border-color:rgba(255,90,106,.35);color:#ffd0d6;background:rgba(255,90,106,.08)}
     .tag.warn{border-color:rgba(255,209,102,.35);color:#ffe9b8;background:rgba(255,209,102,.08)}
     .log{
-      max-height:220px; overflow:auto; font-size:12px; line-height:1.35;
+      max-height:220px; overflow:auto; font-size:11px; line-height:1.4;
       border-top:1px solid rgba(255,255,255,.08); padding-top:8px; margin-top:8px;
     }
-    .logItem{margin:0 0 6px 0}
-    .logItem .t{color:var(--muted)}
-    .logItem .b{color:#eaf2ff}
+    .logItem{margin:0 0 5px 0; display:flex; gap:6px; align-items:flex-start;}
+    .logItem .t{color:var(--muted); font-size:10px; min-width:24px; flex-shrink:0; font-weight:600;}
+    .logItem .b{color:#dbe7ff; flex:1;}
     .divider{height:1px;background:rgba(255,255,255,.08);margin:8px 0}
 
     #tooltip{
@@ -273,22 +276,28 @@
       transform:translate(-50%,-50%);
       background:var(--panel2);
       border:1px solid var(--line);
-      border-radius:12px;
-      padding:12px 20px;
+      border-radius:10px;
+      padding:10px 16px;
       color:var(--muted);
       font-size:13px;
       display:none;
       align-items:center;
-      gap:8px;
+      gap:6px;
       z-index:20;
       pointer-events:none;
       backdrop-filter:blur(6px);
     }
     #aiThinking .dot{
-      width:8px;height:8px;
+      width:6px;height:6px;
       background:var(--warn);
       border-radius:50%;
-      animation:gentlePulse 1s ease-in-out infinite;
+      animation:dotPulse 1.2s ease-in-out infinite;
+    }
+    #aiThinking .dot:nth-child(2) { animation-delay: 0.2s; }
+    #aiThinking .dot:nth-child(3) { animation-delay: 0.4s; }
+    @keyframes dotPulse {
+      0%, 80%, 100% { opacity: 0.3; transform: scale(0.8); }
+      40% { opacity: 1; transform: scale(1.1); }
     }
 
     /* Panel entrance animations with stagger */
@@ -363,7 +372,6 @@
         transform: translateX(0);
       }
       #btnTogglePanel { display: inline-block; }
-      .statGrid { grid-template-columns: 1fr; }
       .topbar {
         left: 8px;
         right: 8px;
@@ -401,6 +409,246 @@
       -webkit-user-select: none;
       touch-action: none;
     }
+
+    /* === ICON BUTTON SYSTEM === */
+    .btn.icon {
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      position: relative;
+    }
+    .btn.icon.good { width: auto; padding: 0 12px; gap: 6px; }
+    .btn.icon svg {
+      width: 18px;
+      height: 18px;
+      fill: currentColor;
+      flex-shrink: 0;
+    }
+    /* Icon button tooltips */
+    .btn.icon[data-tip]::after {
+      content: attr(data-tip);
+      position: absolute;
+      bottom: 100%;
+      left: 50%;
+      transform: translateX(-50%) translateY(-6px);
+      background: rgba(8,12,20,.95);
+      border: 1px solid rgba(255,255,255,.15);
+      color: var(--text);
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      white-space: nowrap;
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 0.15s, visibility 0.15s;
+      z-index: 100;
+    }
+    .btn.icon[data-tip]:hover::after {
+      opacity: 1;
+      visibility: visible;
+    }
+    @media (pointer: coarse) {
+      .btn.icon { width: 44px; height: 44px; font-size: 18px; }
+      .btn.icon.good { padding: 0 14px; }
+      .btn.icon[data-tip]::after { display: none; }
+    }
+
+    /* === STATUS INDICATORS === */
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+      border: 2px solid;
+    }
+    .status-dot.ready {
+      background: var(--good);
+      border-color: rgba(74,209,122,.5);
+      box-shadow: 0 0 6px rgba(74,209,122,.4);
+    }
+    .status-dot.spent {
+      background: transparent;
+      border-color: var(--muted);
+    }
+    .tag.icon-tag {
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+    }
+    .tag.icon-tag svg {
+      width: 12px;
+      height: 12px;
+      fill: currentColor;
+    }
+
+    /* === COMPACT STAT ICONS === */
+    .stat-icon {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 12px;
+    }
+    .stat-icon svg {
+      width: 12px;
+      height: 12px;
+      fill: var(--muted);
+      flex-shrink: 0;
+    }
+    .stat-icon.accent svg { fill: var(--accent); }
+
+    /* === DAMAGE PREVIEW ICONS === */
+    .dmg-row {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+    }
+    .dmg-item {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .dmg-item svg {
+      width: 14px;
+      height: 14px;
+    }
+    .dmg-item.deal svg { fill: var(--good); }
+    .dmg-item.take svg { fill: var(--bad); }
+    .dmg-item .crit { color: var(--warn); }
+    .dmg-mods {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      margin-top: 4px;
+    }
+    .dmg-mod {
+      font-size: 10px;
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: rgba(74,209,122,.12);
+      border: 1px solid rgba(74,209,122,.25);
+      color: #bdf3d0;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .dmg-mod svg {
+      width: 10px;
+      height: 10px;
+      fill: currentColor;
+    }
+
+    /* === PANEL HEADER ICONS === */
+    .panel h3 {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .panel h3 svg {
+      width: 14px;
+      height: 14px;
+      fill: var(--accent);
+      opacity: 0.8;
+    }
+
+    /* === COMPACT TURN PILL === */
+    .pill .turn-num {
+      font-weight: 900;
+      font-size: 14px;
+      color: var(--accent);
+    }
+    .pill .side-indicator {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .pill .side-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+    }
+    .pill .side-dot.player { background: #4aa3ff; }
+    .pill .side-dot.ai { background: #ff5a6a; }
+    .pill .funds-display {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .pill .funds-display svg {
+      width: 12px;
+      height: 12px;
+      fill: var(--warn);
+    }
+
+    /* === MISSION CARD COMPACT META === */
+    .mMeta-compact {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+    .mMeta-item {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .mMeta-item svg {
+      width: 12px;
+      height: 12px;
+      fill: var(--muted);
+    }
+    .mMeta-item.funds svg { fill: var(--warn); }
+    .mMeta-item.aggression svg { fill: var(--bad); }
+
+    /* === KEYBOARD HINTS === */
+    kbd {
+      display: inline-block;
+      padding: 2px 5px;
+      font-size: 10px;
+      font-family: inherit;
+      background: rgba(255,255,255,.08);
+      border: 1px solid rgba(255,255,255,.15);
+      border-radius: 4px;
+      color: var(--accent);
+      margin: 0 2px;
+    }
+
+    /* === MODAL CLOSE BUTTON === */
+    .btn-close {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 8px;
+      background: rgba(255,255,255,.05);
+      border: 1px solid rgba(255,255,255,.1);
+      color: var(--muted);
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .btn-close:hover {
+      background: rgba(255,90,106,.15);
+      border-color: rgba(255,90,106,.3);
+      color: var(--bad);
+    }
+    .btn-close svg {
+      width: 16px;
+      height: 16px;
+    }
   </style>
 </head>
 
@@ -412,14 +660,18 @@
     <div id="frontCard">
       <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap;">
         <div>
-          <h1>Steel Front — 3D Turn-Based Tactics (1995 Nectaris / Military Madness–style inspiration)</h1>
+          <h1>Steel Front</h1>
           <div class="sub">
-            Original assets, original maps, classic-feel rules. Campaign is 5 missions (Mission 5 is the finale). Progress is saved locally.
+            3D turn-based tactics inspired by Nectaris/Military Madness. 5-mission campaign with local save.
           </div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <button class="btn small" id="btnRulesFront">Rules / Help</button>
-          <button class="btn small danger" id="btnResetProgress">Reset Progress</button>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button class="btn icon" id="btnRulesFront" data-tip="Rules / Help">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 16v.01M12 8a2 2 0 0 1 2 2c0 1.1-.9 2-2 2v1" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+          </button>
+          <button class="btn icon danger" id="btnResetProgress" data-tip="Reset Progress">
+            <svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M5 6v14a2 2 0 002 2h10a2 2 0 002-2V6" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+          </button>
         </div>
       </div>
 
@@ -427,15 +679,15 @@
 
       <div class="grid2">
         <div class="panel" style="margin:0;">
-          <h3>Quick controls</h3>
-          <div class="muted" style="font-size:12px">
-            <div>• Click a unit to select • Click a tile to move • Click an enemy to attack</div>
-            <div>• <span class="tag">E</span> End turn • <span class="tag">U</span> Undo move • <span class="tag">Esc</span> Cancel</div>
-            <div>• Mouse: orbit / zoom / pan (right drag) • <span class="tag">WASD</span> pan camera</div>
+          <h3><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm-2 14l-4-4 1.4-1.4L10 13.2l6.6-6.6L18 8l-8 8z" fill="currentColor"/></svg>Controls</h3>
+          <div class="muted" style="font-size:11px;line-height:1.5">
+            <div>Click: select → move → attack</div>
+            <div><kbd>E</kbd> End turn <kbd>U</kbd> Undo <kbd>Esc</kbd> Cancel</div>
+            <div>Mouse: orbit/zoom/pan <kbd>WASD</kbd> pan</div>
           </div>
         </div>
         <div class="panel" style="margin:0;">
-          <h3>Campaign status</h3>
+          <h3><svg viewBox="0 0 24 24"><path d="M4 6h16M4 10h16M4 14h10M4 18h6" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>Progress</h3>
           <div class="muted" id="progressText" style="font-size:12px">Loading…</div>
         </div>
       </div>
@@ -443,8 +695,8 @@
       <div id="missions"></div>
 
       <div class="divider"></div>
-      <div class="muted" style="font-size:12px">
-        Tip: This is designed to run by opening this HTML file locally. No server required.
+      <div class="muted" style="font-size:11px;opacity:0.7">
+        Single-file game — just open in browser, no server needed.
       </div>
     </div>
   </div>
@@ -452,28 +704,46 @@
   <div id="hud">
     <div class="topbar">
       <div class="pill" id="turnPill">
-        <div class="row"><span class="k">Turn</span> <span class="v" id="turnNum">1</span></div>
-        <div class="row"><span class="k">Side</span> <span class="v" id="turnSide">Player</span></div>
-        <div class="row"><span class="k">Funds</span> <span class="v" id="fundsText">—</span></div>
+        <div class="row"><span class="turn-num">T</span><span class="turn-num" id="turnNum">1</span></div>
+        <div class="row side-indicator"><span class="side-dot" id="sideDot"></span><span class="v" id="turnSide">Player</span></div>
+        <div class="row funds-display">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="currentColor" opacity="0.25"/><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><text x="12" y="16" text-anchor="middle" font-size="12" font-weight="bold" fill="currentColor">$</text></svg>
+          <span class="v" id="fundsText">—</span>
+        </div>
       </div>
 
-      <div class="pill" style="gap:8px;flex-wrap:wrap;justify-content:flex-end;">
-        <button class="btn small" id="btnTogglePanel" aria-label="Toggle side panel"><span id="panelToggleIcon">&#9776;</span> Panel</button>
-        <button class="btn small" id="btnMissionSelect" aria-label="Return to mission select">Mission Select</button>
-        <button class="btn small" id="btnRestart" aria-label="Restart current mission">Restart Mission</button>
-        <button class="btn small" id="btnRules" aria-label="View game rules">Rules</button>
-        <button class="btn small" id="btnUndo" aria-label="Undo last movement">Undo</button>
-        <button class="btn small danger" id="btnCancel" aria-label="Cancel current action">Cancel</button>
-        <button class="btn small good" id="btnEndTurn" aria-label="End your turn">End Turn (E)</button>
+      <div class="pill" style="gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+        <button class="btn icon" id="btnTogglePanel" aria-label="Toggle side panel" data-tip="Panel">
+          <svg id="panelToggleIcon" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+        </button>
+        <button class="btn icon" id="btnMissionSelect" aria-label="Return to mission select" data-tip="Missions">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1" fill="currentColor"/><rect x="14" y="3" width="7" height="7" rx="1" fill="currentColor"/><rect x="3" y="14" width="7" height="7" rx="1" fill="currentColor"/><rect x="14" y="14" width="7" height="7" rx="1" fill="currentColor"/></svg>
+        </button>
+        <button class="btn icon" id="btnRestart" aria-label="Restart current mission" data-tip="Restart">
+          <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 9 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/><path d="M3 7v5h5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+        </button>
+        <button class="btn icon" id="btnRules" aria-label="View game rules" data-tip="Rules">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 16v.01M12 8a2 2 0 0 1 2 2c0 1.1-.9 2-2 2v1" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+        </button>
+        <button class="btn icon" id="btnUndo" aria-label="Undo last movement (U)" data-tip="Undo (U)">
+          <svg viewBox="0 0 24 24"><path d="M3 10h13a4 4 0 0 1 0 8H9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M7 6l-4 4 4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+        </button>
+        <button class="btn icon danger" id="btnCancel" aria-label="Cancel current action (Esc)" data-tip="Cancel">
+          <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+        <button class="btn icon good" id="btnEndTurn" aria-label="End your turn (E)" data-tip="End Turn (E)">
+          <svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+          <span>End</span>
+        </button>
       </div>
     </div>
 
-    <div id="aiThinking"><span class="dot"></span>Enemy thinking...</div>
+    <div id="aiThinking"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
 
     <div id="leftPanel">
       <div class="panel" id="selectedPanel">
-        <h3>Selected</h3>
-        <div id="selNone" class="muted">Nothing selected. Click a unit or a tile.</div>
+        <h3><svg viewBox="0 0 24 24"><path d="M12 3l1.5 4.5H18l-3.5 3 1.5 4.5L12 12l-4 3 1.5-4.5L6 7.5h4.5z" fill="currentColor"/></svg>Selected</h3>
+        <div id="selNone" class="muted" style="font-size:12px">Select a unit or tile</div>
         <div id="selContent" style="display:none;">
           <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;">
             <div>
@@ -488,38 +758,54 @@
 
           <div class="statGrid" id="selStats"></div>
 
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;">
-            <button class="btn small" id="btnCenter">Center</button>
-            <button class="btn small" id="btnWait">Wait</button>
-            <button class="btn small" id="btnAbility" style="display:none;" title="">Ability</button>
-            <button class="btn small" id="btnProduce" style="display:none;">Produce</button>
-            <button class="btn small" id="btnInfo">Info</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;align-items:center;">
+            <button class="btn icon" id="btnCenter" data-tip="Center view">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            </button>
+            <button class="btn icon" id="btnWait" data-tip="Wait">
+              <svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></svg>
+            </button>
+            <button class="btn icon" id="btnAbility" style="display:none;" data-tip="">
+              <svg viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" fill="currentColor"/></svg>
+            </button>
+            <button class="btn icon" id="btnProduce" style="display:none;" data-tip="Produce unit">
+              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+            </button>
+            <button class="btn icon" id="btnInfo" data-tip="Unit info">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 16v-4M12 8h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            </button>
           </div>
 
           <div class="divider"></div>
           <div id="contextLine" class="muted" style="font-size:12px"></div>
           <div id="damagePreview" style="margin-top:8px;display:none;">
-            <div class="muted" style="font-size:12px;margin-bottom:4px;"><span style="color:var(--warn)">Preview:</span> Estimated damage if you attack</div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <span class="tag good" id="dmgOut">—</span>
-              <span class="tag bad" id="dmgIn">—</span>
+            <div class="dmg-row">
+              <div class="dmg-item deal" id="dmgOut">
+                <svg viewBox="0 0 24 24"><path d="M14.5 4.5l5 5-11 11H4v-4.5l11-11z" fill="currentColor"/><path d="M18 2l4 4-2 2-4-4 2-2z" fill="currentColor"/></svg>
+                <span>—</span>
+              </div>
+              <div class="dmg-item take" id="dmgIn">
+                <svg viewBox="0 0 24 24"><path d="M12 3l9 5v6c0 5-4 8-9 10-5-2-9-5-9-10V8l9-5z" fill="currentColor"/></svg>
+                <span>—</span>
+              </div>
             </div>
+            <div class="dmg-mods" id="dmgMods"></div>
           </div>
 
           <div id="produceMenu" style="display:none;margin-top:10px;border-top:1px solid rgba(255,255,255,.08);padding-top:10px;">
-            <div class="muted" style="font-size:12px;margin-bottom:6px;">Produce at factory (spawns on this tile; new unit is <b>spent</b> this turn)</div>
-            <div id="produceButtons" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+            <div class="muted" style="font-size:11px;margin-bottom:6px;">Produce unit (spawns spent)</div>
+            <div id="produceButtons" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
           </div>
         </div>
       </div>
 
       <div class="panel">
-        <h3>Turn log</h3>
+        <h3><svg viewBox="0 0 24 24"><path d="M3 6h18M3 10h18M3 14h18M3 18h12" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>Log</h3>
         <div class="log" id="log"></div>
       </div>
 
       <div class="panel">
-        <h3>Objective</h3>
+        <h3><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>Objective</h3>
         <div class="muted" id="objectiveText" style="font-size:12px"></div>
       </div>
     </div>
@@ -530,7 +816,9 @@
       <div id="modal">
         <header>
           <h2 id="modalTitle">Rules</h2>
-          <button class="btn small" id="btnCloseModal">Close</button>
+          <button class="btn-close" id="btnCloseModal" aria-label="Close">
+            <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          </button>
         </header>
         <div class="content" id="modalContent"></div>
       </div>
@@ -4497,6 +4785,7 @@ class UI {
     // hud
     this.turnNum = getEl("turnNum");
     this.turnSide = getEl("turnSide");
+    this.sideDot = getEl("sideDot");
     this.fundsText = getEl("fundsText");
 
     this.btnMissionSelect = getEl("btnMissionSelect");
@@ -4517,6 +4806,7 @@ class UI {
     this.damagePreview = getEl("damagePreview");
     this.dmgOut = getEl("dmgOut");
     this.dmgIn = getEl("dmgIn");
+    this.dmgMods = getEl("dmgMods");
 
     this.btnCenter = getEl("btnCenter");
     this.btnWait = getEl("btnWait");
@@ -4626,8 +4916,13 @@ class UI {
   }
 
   renderFront(progress, onStartMission, onContinueAutosave, hasAutosave){
-    this.progressText.textContent =
-      `Unlocked: Mission ${progress.unlocked} / ${Missions.length}. Completed: ${progress.completed.length}.`;
+    this.progressText.innerHTML =
+      `<span style="display:flex;align-items:center;gap:6px;">` +
+      `<svg viewBox="0 0 24 24" style="width:14px;height:14px;fill:var(--accent)"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M16 11V7a4 4 0 00-8 0" stroke="var(--accent)" stroke-width="2" fill="none"/></svg>` +
+      `${progress.unlocked}/${Missions.length}` +
+      `<svg viewBox="0 0 24 24" style="width:14px;height:14px;fill:var(--good);margin-left:8px"><path d="M20 6L9 17l-5-5" stroke="var(--good)" stroke-width="3" stroke-linecap="round" fill="none"/></svg>` +
+      `${progress.completed.length}` +
+      `</span>`;
 
     this.missionsEl.innerHTML = "";
 
@@ -4636,6 +4931,16 @@ class UI {
       const completed = progress.completed.includes(m.id);
       const card = document.createElement("div");
       card.className = "mCard";
+      // Status icons
+      const icons = {
+        completed: '<svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>',
+        locked: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/><path d="M8 11V7a4 4 0 118 0v4" stroke="currentColor" stroke-width="2" fill="none"/></svg>',
+        unlocked: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/><path d="M16 11V7a4 4 0 00-8 0" stroke="currentColor" stroke-width="2" fill="none"/></svg>',
+        finale: '<svg viewBox="0 0 24 24"><path d="M12 2l3 6 6 1-4 4 1 6-6-3-6 3 1-6-4-4 6-1z" fill="currentColor"/></svg>'
+      };
+      // Aggression level text
+      const aggrLevel = m.aiParams.aggression < 0.4 ? 'Low' : (m.aiParams.aggression < 0.7 ? 'Med' : 'High');
+
       card.innerHTML = `
         <div class="mTop">
           <div>
@@ -4643,21 +4948,25 @@ class UI {
             <div class="mMeta">${htmlEscape(m.desc)}</div>
           </div>
           <div class="mTags">
-            ${completed?`<span class="tag good">Completed</span>`:""}
-            ${locked?`<span class="tag bad">Locked</span>`:`<span class="tag">Unlocked</span>`}
-            ${m.id===Missions.length?`<span class="tag warn">Finale</span>`:""}
+            ${completed?`<span class="tag icon-tag good" title="Completed">${icons.completed}</span>`:""}
+            ${locked?`<span class="tag icon-tag bad" title="Locked">${icons.locked}</span>`:`<span class="tag icon-tag" title="Unlocked">${icons.unlocked}</span>`}
+            ${m.id===Missions.length?`<span class="tag icon-tag warn" title="Finale">${icons.finale}</span>`:""}
           </div>
         </div>
-        <div class="grid2">
-          <div class="kv"><span class="k">Starting funds</span><span>${formatFunds(m.funds.player)}</span></div>
-          <div class="kv"><span class="k">AI funds</span><span>${formatFunds(m.funds.ai)}</span></div>
-          <div class="kv"><span class="k">AI aggression</span><span>${m.aiParams.aggression.toFixed(2)}</span></div>
-          <div class="kv"><span class="k">Production focus</span><span>${m.aiParams.prodFocus.toFixed(2)}</span></div>
+        <div class="mMeta-compact">
+          <span class="mMeta-item funds" title="Starting funds / AI funds">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 6v12M9 9h6M9 15h6"/></svg>
+            ${formatFunds(m.funds.player)}/${formatFunds(m.funds.ai)}
+          </span>
+          <span class="mMeta-item aggression" title="AI aggression">
+            <svg viewBox="0 0 24 24"><path d="M14.5 4.5l5 5-11 11H4v-4.5l11-11z" fill="currentColor"/></svg>
+            ${aggrLevel}
+          </span>
         </div>
         <div class="mBtns">
           <button class="btn small good" ${locked?"disabled":""} data-action="start" data-id="${m.id}">Play</button>
           <button class="btn small" data-action="rules" data-id="${m.id}">Details</button>
-          ${hasAutosave? `<button class="btn small" data-action="continue" data-id="${m.id}">Continue Autosave</button>` : ``}
+          ${hasAutosave? `<button class="btn small" data-action="continue" data-id="${m.id}">Continue</button>` : ``}
         </div>
       `;
       card.querySelectorAll("button").forEach(btn=>{
@@ -4695,6 +5004,8 @@ class UI {
     this._lastSide = state.side;
     this.turnSide.textContent = TEAM_NAME[state.side];
     this.turnSide.style.color = state.side===TEAM.PLAYER ? "#bfe0ff" : "#ffd0d6";
+    // Update side dot
+    this.sideDot.className = `side-dot ${state.side===TEAM.PLAYER ? "player" : "ai"}`;
     // Pulse animation on turn change
     if (sideChanged) {
       this.turnSide.classList.remove("turn-pulse");
@@ -4719,7 +5030,13 @@ class UI {
     const items = state.log.slice(-12);
     this.logEl.innerHTML = items.map(it=>{
       const tone = it.tone==="good" ? "style='color:#bdf3d0'" : (it.tone==="bad" ? "style='color:#ffd0d6'":"");
-      return `<div class="logItem"><span class="t">${it.stamp}</span> — <span class="b" ${tone}>${escapeHtml(it.text)}</span></div>`;
+      // Compact timestamp: just turn number with side indicator dot
+      const sideDot = it.stamp.includes("Player")
+        ? '<span style="color:#4aa3ff">●</span>'
+        : '<span style="color:#ff5a6a">●</span>';
+      const turnMatch = it.stamp.match(/T(\d+)/);
+      const turnNum = turnMatch ? turnMatch[1] : '';
+      return `<div class="logItem"><span class="t">${turnNum}${sideDot}</span> <span class="b" ${tone}>${escapeHtml(it.text)}</span></div>`;
     }).join("");
     this.logEl.scrollTop = this.logEl.scrollHeight;
   }
@@ -4728,15 +5045,15 @@ class UI {
     const sel = selection?.kind ? selection : null;
     if (!sel){
       // Contextual empty state message
-      let hint = "Tap a friendly unit to see movement and attack options.";
+      let hint = "Select a unit or tile";
       if (state.gameOver) {
-        hint = state.winner === TEAM.PLAYER ? "Victory! Select Mission Select to continue." : "Defeat. Try Restart Mission or select a new mission.";
+        hint = state.winner === TEAM.PLAYER ? "Victory!" : "Defeat";
       } else if (state.side === TEAM.AI) {
-        hint = "Waiting for enemy turn...";
+        hint = "Enemy turn...";
       } else {
         const readyUnits = state.unitsOf(TEAM.PLAYER).filter(u => !u.spent && u.hp > 0);
         if (readyUnits.length === 0) {
-          hint = "All units have acted. Press E to end turn.";
+          hint = "All done — End Turn";
         }
       }
       this.selNone.textContent = hint;
@@ -4757,14 +5074,17 @@ class UI {
       const u=sel.unit;
       const ut=UnitTypes[u.type];
       this.selName.textContent = `${ut.full} #${u.id}`;
-      this.selSub.textContent = `(${u.q},${u.r}) • ${ut.direct?`Direct ${ut.minR}-${ut.maxR}`:`Indirect ${ut.minR}-${ut.maxR}`} • Move ${ut.move} • ${ut.moveType.toUpperCase()}`;
+      const rangeText = ut.direct ? `${ut.maxR}` : `${ut.minR}-${ut.maxR}`;
+      this.selSub.textContent = `${ut.direct?'⊕':'◎'}${rangeText} • ${ut.move}mv • ${ut.moveType.charAt(0).toUpperCase()}`;
       this.selTeamTag.textContent = TEAM_NAME[u.team];
+      this.selTeamTag.style.display = '';
       this.selTeamTag.style.borderColor = u.team===TEAM.PLAYER ? "rgba(125,183,255,.35)" : "rgba(255,90,106,.35)";
       this.selTeamTag.style.background = u.team===TEAM.PLAYER ? "rgba(125,183,255,.08)" : "rgba(255,90,106,.08)";
       this.selTeamTag.style.color = u.team===TEAM.PLAYER ? "#cfe6ff" : "#ffd0d6";
 
-      this.selReadyTag.textContent = u.spent ? "Spent" : "Ready";
-      this.selReadyTag.className = `tag ${u.spent?"bad":"good"}`;
+      this.selReadyTag.innerHTML = '';
+      this.selReadyTag.className = `status-dot ${u.spent ? "spent" : "ready"}`;
+      this.selReadyTag.title = u.spent ? "Spent" : "Ready";
 
       const terr = TerrainTypes[state.tAt(u.q,u.r)];
       const owner = state.tileIsCapturable(u.q,u.r) ? state.tileOwner(u.q,u.r) : null;
@@ -4775,67 +5095,75 @@ class UI {
 
       const rows = [
         ["HP", `${u.hp}/10`],
-        ["Armor", UnitTypes[u.type].armor],
-        ["Terrain", `${terr.name} (Def +${terr.def})`],
+        ["Armor", ut.armor],
+        ["Terrain", `${terr.name} +${terr.def}`],
         ["Cost", formatFunds(ut.cost)],
-        ["Capture", ut.canCapture ? "Yes" : "No"],
-        ["On", kind ? (owner===null?"Neutral":TEAM_NAME[owner]) : "—"],
       ];
+      // Only show capture row if unit can capture
+      if (ut.canCapture) rows.push(["Capture", "Yes"]);
+      // Only show facility ownership if on a capturable tile
+      if (kind) rows.push(["On", owner===null ? "Neutral" : TEAM_NAME[owner]]);
 
       this.selStats.innerHTML = rows.map(([k,v])=>`<div class="stat"><span class="muted">${k}</span><span>${v}</span></div>`).join("");
 
+      // Context line: only show meaningful info
       if (kind && cap && cap.team!==null && (owner===null || owner!==cap.team)){
-        this.contextLine.textContent = `Capture in progress: ${TEAM_NAME[cap.team]} CP ${cap.cp}/10`;
-      } else if (kind && owner!==null){
-        this.contextLine.textContent = `Facility: ${kind.toUpperCase()} owned by ${TEAM_NAME[owner]}`;
+        this.contextLine.textContent = `Capturing: ${cap.cp}/10 CP`;
       } else if (kind){
-        this.contextLine.textContent = `Facility: ${kind.toUpperCase()} (Neutral)`;
+        this.contextLine.textContent = `${kind.charAt(0).toUpperCase()+kind.slice(1)}${owner!==null ? ` (${TEAM_NAME[owner]})` : ''}`;
       } else {
-        this.contextLine.textContent = `Tile: ${terr.name}`;
+        this.contextLine.textContent = '';
       }
 
       // Show ability button if unit has ability and is player-controlled
       const ability = UnitAbilities[u.type];
       if (ability && u.team === TEAM.PLAYER && state.side === TEAM.PLAYER) {
-        this.btnAbility.style.display = "inline-block";
+        this.btnAbility.style.display = "inline-flex";
         const canUse = ability.canUse(u, state) && u.abilityCooldown === 0;
         this.btnAbility.disabled = !canUse;
-        if (u.abilityCooldown > 0) {
-          this.btnAbility.textContent = `${ability.name} (${u.abilityCooldown})`;
-        } else {
-          this.btnAbility.textContent = ability.name;
-        }
-        this.btnAbility.title = ability.description;
+        const tipText = u.abilityCooldown > 0
+          ? `${ability.name} (${u.abilityCooldown}t)`
+          : `${ability.name}: ${ability.description}`;
+        this.btnAbility.setAttribute('data-tip', tipText);
       }
 
     } else if (sel.kind==="tile"){
       const t=TerrainTypes[state.tAt(sel.q,sel.r)];
       const owner = state.tileIsCapturable(sel.q,sel.r) ? state.tileOwner(sel.q,sel.r) : null;
       const kind = state.tileKind(sel.q,sel.r);
-      this.selName.textContent = `${t.name}`;
-      this.selSub.textContent = `(${sel.q},${sel.r}) • Defense +${t.def}`;
-      this.selTeamTag.textContent = kind ? (owner===null?"Neutral":TEAM_NAME[owner]) : "—";
-      this.selTeamTag.className = `tag ${owner===TEAM.PLAYER?"good":(owner===TEAM.AI?"bad":"")}`;
-      this.selReadyTag.textContent = kind ? kind.toUpperCase() : "Tile";
+      this.selName.textContent = t.name;
+      this.selSub.textContent = `(${sel.q},${sel.r}) • Def +${t.def}`;
+
+      // Show owner tag only for capturable tiles
+      if (kind) {
+        this.selTeamTag.textContent = owner===null ? "Neutral" : TEAM_NAME[owner];
+        this.selTeamTag.className = `tag ${owner===TEAM.PLAYER?"good":(owner===TEAM.AI?"bad":"")}`;
+        this.selTeamTag.style.display = '';
+      } else {
+        this.selTeamTag.style.display = 'none';
+      }
+
+      // Show facility type
+      this.selReadyTag.textContent = kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : "Terrain";
       this.selReadyTag.className = `tag`;
 
       const capK=keyQR(sel.q,sel.r);
       const cap = state.capture.get(capK);
+      const unitHere = state.unitAt(sel.q,sel.r);
 
       const rows = [
         ["Defense", `+${t.def}`],
-        ["Capturable", t.capturable?"Yes":"No"],
-        ["Income", t.income?`+${t.income}/turn`:"—"],
-        ["Owner", owner===null?"Neutral":TEAM_NAME[owner]],
-        ["Kind", kind?kind.toUpperCase():"—"],
-        ["Occupied", state.unitAt(sel.q,sel.r) ? "Yes":"No"],
       ];
+      if (t.capturable) rows.push(["Income", `+${t.income}/turn`]);
+      if (unitHere) rows.push(["Unit", `${UnitTypes[unitHere.type].name}`]);
+
       this.selStats.innerHTML = rows.map(([k,v])=>`<div class="stat"><span class="muted">${k}</span><span>${v}</span></div>`).join("");
 
+      // Context: capture progress
       if (cap && cap.team!==null && (owner===null || owner!==cap.team)){
-        this.contextLine.textContent = `Capture in progress: ${TEAM_NAME[cap.team]} CP ${cap.cp}/10`;
+        this.contextLine.textContent = `Capturing: ${cap.cp}/10 CP`;
       } else {
-        this.contextLine.textContent = kind ? `Facility: ${kind.toUpperCase()}` : `Tile: ${t.name}`;
+        this.contextLine.textContent = '';
       }
 
       // Factory produce button will be toggled by controller depending on turn/ownership
@@ -4851,23 +5179,37 @@ class UI {
       return `${p.min}-${p.max}`;
     };
 
-    // Build output damage text with modifiers
-    let outText = `Deal ${formatRange(outPreview)}`;
-    if (outPreview.modifiers?.canCrit) outText += `*`;  // Asterisk indicates crit potential
+    // Build output damage text
+    let outText = formatRange(outPreview);
+    if (outPreview.modifiers?.canCrit) outText += `<span class="crit">*</span>`;
 
-    // Add modifier badges
-    let badges = '';
+    // Update damage display (preserve SVG, update text span)
+    const outSpan = this.dmgOut.querySelector('span');
+    if (outSpan) outSpan.innerHTML = outText;
+
+    const inSpan = this.dmgIn.querySelector('span');
+    if (inSpan) inSpan.textContent = formatRange(inPreview);
+
+    // Build modifier badges with icons
+    const modIcons = {
+      'Pincer': '<svg viewBox="0 0 24 24"><path d="M4 12h6M14 12h6M7 8l-3 4 3 4M17 8l3 4-3 4" stroke="currentColor" stroke-width="2" fill="none"/></svg>',
+      'Surrounded': '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>',
+      'Encircled': '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 6v12M6 12h12" stroke="currentColor" stroke-width="2"/></svg>',
+      'Elevation': '<svg viewBox="0 0 24 24"><path d="M12 4l8 16H4z" fill="currentColor"/></svg>',
+      'Spotted': '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="currentColor"/><path d="M2 12s4-8 10-8 10 8 10 8-4 8-10 8-10-8-10-8z" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+      'Armor Support': '<svg viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="10" rx="2" fill="currentColor"/><path d="M8 8V6h8v2" stroke="currentColor" stroke-width="2"/></svg>',
+      'AA Assist': '<svg viewBox="0 0 24 24"><path d="M12 2v10M8 6l4-4 4 4M4 14h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+      'Fire Support': '<svg viewBox="0 0 24 24"><path d="M12 2c0 4-6 6-6 10a6 6 0 1012 0c0-4-6-6-6-10z" fill="currentColor"/></svg>'
+    };
+
+    let modsHtml = '';
     if (outPreview.modifiers?.tags && outPreview.modifiers.tags.length > 0) {
-      badges = ' ' + outPreview.modifiers.tags.map(t =>
-        `<span class="tag good" style="font-size:0.7em;padding:1px 4px;margin-left:2px;">${t}</span>`
-      ).join('');
+      modsHtml = outPreview.modifiers.tags.map(t => {
+        const icon = modIcons[t] || '';
+        return `<span class="dmg-mod">${icon}${t}</span>`;
+      }).join('');
     }
-
-    this.dmgOut.innerHTML = outText + badges;
-
-    // Format counter damage
-    const inRange = formatRange(inPreview);
-    this.dmgIn.textContent = `Take ${inRange}`;
+    this.dmgMods.innerHTML = modsHtml;
   }
   clearDamagePreview(){
     this.damagePreview.style.display="none";
@@ -5837,7 +6179,9 @@ class GameController {
     // Panel toggle for mobile (show/hide left panel)
     this.ui.btnTogglePanel.addEventListener("click", () => {
       const isVisible = this.ui.leftPanel.classList.toggle("visible");
-      this.ui.panelToggleIcon.textContent = isVisible ? "\u2715" : "\u2630";
+      this.ui.panelToggleIcon.innerHTML = isVisible
+        ? '<path d="M18 6L6 18M6 6l12 12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'
+        : '<path d="M3 6h18M3 12h18M3 18h18" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/>';
     });
 
     // Info button - show details modal for selected entity
