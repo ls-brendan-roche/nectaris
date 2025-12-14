@@ -319,6 +319,35 @@
       40% { opacity: 1; transform: scale(1.1); }
     }
 
+    /* Loading overlay for mission start */
+    #loadingOverlay{
+      position:fixed;
+      inset:0;
+      background:rgba(10,15,20,0.92);
+      display:none;
+      align-items:center;
+      justify-content:center;
+      z-index:100;
+      flex-direction:column;
+      gap:12px;
+    }
+    #loadingOverlay .loading-text{
+      color:var(--muted);
+      font-size:14px;
+    }
+    #loadingOverlay .loading-dots{
+      display:flex;
+      gap:6px;
+    }
+    #loadingOverlay .loading-dots .dot{
+      width:8px;height:8px;
+      background:var(--accent);
+      border-radius:50%;
+      animation:dotPulse 1.2s ease-in-out infinite;
+    }
+    #loadingOverlay .loading-dots .dot:nth-child(2) { animation-delay: 0.2s; }
+    #loadingOverlay .loading-dots .dot:nth-child(3) { animation-delay: 0.4s; }
+
     /* Panel entrance animations with stagger */
     #leftPanel .panel {
       animation: slideInLeft 0.3s ease-out backwards;
@@ -839,6 +868,11 @@
     </div>
 
     <div id="aiThinking"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
+
+    <div id="loadingOverlay">
+      <div class="loading-dots"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
+      <div class="loading-text">Loading mission...</div>
+    </div>
 
     <div id="panelBackdrop"></div>
     <div id="leftPanel">
@@ -6834,6 +6868,9 @@ class UI {
     // AI thinking indicator
     this.aiThinking = getEl("aiThinking");
 
+    // Loading overlay for mission start
+    this.loadingOverlay = getEl("loadingOverlay");
+
     this.produceMenu = getEl("produceMenu");
     this.produceButtons = getEl("produceButtons");
 
@@ -6891,6 +6928,10 @@ class UI {
 
   showAIThinking(show){
     this.aiThinking.style.display = show ? "flex" : "none";
+  }
+
+  showLoading(show){
+    this.loadingOverlay.style.display = show ? "flex" : "none";
   }
 
   showTooltip(x,y, html){
@@ -10813,17 +10854,22 @@ class GameController {
 
   _doStartMission(m){
     this.ui.setFrontVisible(false);
-    this.state.startMission(m);
-    this.renderer.buildBoard(this.state);
-    this.renderer.syncUnits(this.state);
-    this.renderer.focusOnPlayerStart(this.state);
-    this.clearSelection(true);
+    this.ui.showLoading(true);
+    // Use setTimeout to let the browser paint the loading indicator before heavy work
+    setTimeout(() => {
+      this.state.startMission(m);
+      this.renderer.buildBoard(this.state);
+      this.renderer.syncUnits(this.state);
+      this.renderer.focusOnPlayerStart(this.state);
+      this.clearSelection(true);
 
-    saveAutosave(this.state.toSave());
-    this.ui.renderHUD(this.state, this.selection, this.canUndo());
-    if (this.state.side===TEAM.AI && !this.state.gameOver){
-      this.runAI();
-    }
+      saveAutosave(this.state.toSave());
+      this.ui.renderHUD(this.state, this.selection, this.canUndo());
+      this.ui.showLoading(false);
+      if (this.state.side===TEAM.AI && !this.state.gameOver){
+        this.runAI();
+      }
+    }, 0);
   }
 
   continueAutosave(){
@@ -10834,20 +10880,26 @@ class GameController {
     }
     // Only continue if mission unlocked (or completed), but allow anyway
     this.ui.setFrontVisible(false);
-    this.state.fromSave(autosave);
-    if (!this.state.mission){
-      this.refreshFront();
-      return;
-    }
-    this.renderer.buildBoard(this.state);
-    this.renderer.syncUnits(this.state);
-    this.renderer.focusOnPlayerStart(this.state);
-    this.clearSelection(true);
+    this.ui.showLoading(true);
+    // Use setTimeout to let the browser paint the loading indicator before heavy work
+    setTimeout(() => {
+      this.state.fromSave(autosave);
+      if (!this.state.mission){
+        this.ui.showLoading(false);
+        this.refreshFront();
+        return;
+      }
+      this.renderer.buildBoard(this.state);
+      this.renderer.syncUnits(this.state);
+      this.renderer.focusOnPlayerStart(this.state);
+      this.clearSelection(true);
 
-    this.ui.renderHUD(this.state, this.selection, this.canUndo());
-    if (this.state.side===TEAM.AI && !this.state.gameOver){
-      this.runAI();
-    }
+      this.ui.renderHUD(this.state, this.selection, this.canUndo());
+      this.ui.showLoading(false);
+      if (this.state.side===TEAM.AI && !this.state.gameOver){
+        this.runAI();
+      }
+    }, 0);
   }
 
   _bindHUD(){
