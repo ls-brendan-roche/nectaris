@@ -1497,122 +1497,154 @@ class GameLog {
   }
 
   reset() {
-    this.meta = {
-      version: 1,
-      startTime: null,
-      endTime: null,
-      missionId: null,
-      missionName: null,
-      outcome: null,
-    };
+    this.meta = null;
+    this.initialState = null;
     this.turns = [];
     this.currentTurn = null;
   }
 
   startGame(mission) {
     this.reset();
-    this.meta.startTime = new Date().toISOString();
-    this.meta.missionId = mission.id;
-    this.meta.missionName = mission.name;
+    this.meta = {
+      mission: mission.name,
+      missionId: mission.id,
+    };
   }
 
   startTurn(turnNumber, side, state) {
+    // Capture initial state only on first turn
+    if (!this.initialState) {
+      this.initialState = this.captureFullState(state);
+    }
     this.currentTurn = {
-      turnNumber: turnNumber,
-      side: TEAM_NAME[side],
-      startSnapshot: this.captureSnapshot(state),
+      t: turnNumber,
+      side: side === TEAM.PLAYER ? "P" : "AI",
       actions: [],
-      aiContext: null,
+      ai: null,
     };
   }
 
   endTurn(state) {
     if (this.currentTurn) {
-      this.currentTurn.endSnapshot = this.captureSnapshot(state);
+      // Capture end-of-turn state summary (compact)
+      this.currentTurn.state = this.captureStateCompact(state);
       this.turns.push(this.currentTurn);
       this.currentTurn = null;
     }
   }
 
-  captureSnapshot(state) {
+  // Full state for initial snapshot only
+  captureFullState(state) {
     return {
-      turn: state.turn,
-      side: TEAM_NAME[state.side],
-      funds: { player: state.funds[TEAM.PLAYER], ai: state.funds[TEAM.AI] },
-      units: state.units.filter(u => u.hp > 0).map(u => ({
-        id: u.id,
-        type: u.type,
-        team: TEAM_NAME[u.team],
-        hp: u.hp,
-        position: { q: u.q, r: u.r },
-        spent: u.spent,
-        attacked: u.attacked,
-        movementUsed: u.movementUsed,
-        abilities: {
-          dugIn: u.dugIn || false,
-          spotted: u.spotted || null,
-          barrage: u.barrage || false,
-          overrun: u.overrun || false,
-        }
-      })),
-      territory: this.captureTerritory(state),
-      captureProgress: this.captureCaptureProgress(state),
+      funds: [state.funds[TEAM.PLAYER], state.funds[TEAM.AI]],
+      units: state.units.filter(u => u.hp > 0).map(u =>
+        [u.id, u.type, u.team === TEAM.PLAYER ? "P" : "AI", u.hp, u.q, u.r]
+      ),
+      territory: this.getTerritoryCounts(state),
     };
   }
 
-  captureTerritory(state) {
-    const territory = { player: { bases: 0, factories: 0, hq: 0 }, ai: { bases: 0, factories: 0, hq: 0 } };
+  // Compact state for turn ends - just what matters for analysis
+  captureStateCompact(state) {
+    const alive = state.units.filter(u => u.hp > 0);
+    return {
+      funds: [state.funds[TEAM.PLAYER], state.funds[TEAM.AI]],
+      units: alive.map(u => [u.id, u.hp, u.q, u.r]),  // Just id, hp, position
+      territory: this.getTerritoryCounts(state),
+    };
+  }
+
+  getTerritoryCounts(state) {
+    const t = { P: [0, 0, 0], AI: [0, 0, 0] };  // [bases, factories, hq]
     for (const [key, terrain] of state.grid.entries()) {
       const coords = parseKeyQR(key);
       if (!coords) continue;
       const owner = state.tileOwner(coords.q, coords.r);
       if (owner === null) continue;
       const kind = state.tileKind(coords.q, coords.r);
-      const teamKey = owner === TEAM.PLAYER ? "player" : "ai";
-      if (kind === "base") territory[teamKey].bases++;
-      else if (kind === "factory") territory[teamKey].factories++;
-      else if (kind === "hq") territory[teamKey].hq++;
+      const tk = owner === TEAM.PLAYER ? "P" : "AI";
+      if (kind === "base") t[tk][0]++;
+      else if (kind === "factory") t[tk][1]++;
+      else if (kind === "hq") t[tk][2]++;
     }
-    return territory;
-  }
-
-  captureCaptureProgress(state) {
-    const progress = [];
-    for (const [key, cap] of state.capture.entries()) {
-      if (cap.cp < 10 && cap.team !== null) {
-        const coords = parseKeyQR(key);
-        if (coords) {
-          progress.push({
-            position: { q: coords.q, r: coords.r },
-            capturingTeam: TEAM_NAME[cap.team],
-            progress: 10 - cap.cp,
-          });
-        }
-      }
-    }
-    return progress;
+    return t;
   }
 
   logAction(action) {
-    if (this.currentTurn) {
-      this.currentTurn.actions.push(action);
+    if (!this.currentTurn) return;
+    // Compact action format
+    const a = { type: action.type };
+
+    if (action.type === "move") {
+      a.unit = action.unit.id;
+      a.to = [action.to.q, action.to.r];
+      if (action.priority) a.pri = action.priority;
+      if (action.reasoning) a.why = action.reasoning;
+    } else if (action.type === "attack") {
+      a.atk = [action.attacker.id, action.attacker.hpBefore, action.attacker.hpAfter];
+      a.def = [action.target.id, action.target.hpBefore, action.target.hpAfter];
+      a.dmg = action.damage.dealt;
+      if (action.damage.isCrit) a.crit = true;
+      if (action.wasKill) a.kill = true;
+      if (action.priority) a.pri = action.priority;
+      if (action.reasoning) a.why = action.reasoning;
+    } else if (action.type === "production") {
+      a.unit = [action.unit.id, action.unit.type];
+      a.at = [action.factory.q, action.factory.r];
+      a.cost = action.cost;
+      if (action.reasoning) a.why = action.reasoning;
+    } else if (action.type === "capture") {
+      a.unit = action.unit.id;
+      a.at = [action.position.q, action.position.r];
+      a.kind = action.tileKind;
+      a.prog = action.captureProgress;
+      if (action.completed) a.done = true;
+    } else if (action.type === "ability") {
+      a.unit = action.unit.id;
+      a.name = action.ability;
+      if (action.reasoning) a.why = action.reasoning;
+    } else if (action.type === "wait") {
+      a.unit = action.unit.id;
     }
+
+    this.currentTurn.actions.push(a);
   }
 
   setAIContext(context) {
-    if (this.currentTurn) {
-      this.currentTurn.aiContext = context;
-    }
+    if (!this.currentTurn) return;
+    // Compact AI context - only the essential strategic info
+    this.currentTurn.ai = {
+      posture: context.posture,
+      why: context.postureReason,
+      phase: context.phase,
+      econ: [
+        context.economy.ourIncome,
+        context.economy.theirIncome,
+        context.economy.ourFunds,
+        context.economy.theirFunds
+      ],
+      material: [
+        parseFloat(context.material.ourValue),
+        parseFloat(context.material.theirValue)
+      ],
+      winning: context.material.isWinning,
+      losing: context.material.isLosing,
+      aggression: parseFloat(context.effectiveParams.aggression),
+      plan: context.planSummary.topPriorities.slice(0, 3).map(p =>
+        `${p.action} (${p.priority})`
+      ),
+    };
   }
 
   endGame(winner) {
-    this.meta.endTime = new Date().toISOString();
-    this.meta.outcome = winner === TEAM.PLAYER ? "player_victory" : "ai_victory";
+    this.meta.outcome = winner === TEAM.PLAYER ? "player_win" : "ai_win";
+    this.meta.turns = this.turns.length;
   }
 
   toJSON() {
     return {
       meta: this.meta,
+      initial: this.initialState,
       turns: this.turns,
     };
   }
