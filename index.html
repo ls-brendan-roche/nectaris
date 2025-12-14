@@ -8129,7 +8129,15 @@ class StrategicObjectivePlanner {
         }
       } else if (kind === 'base') {
         // Bases provide income - critical for economic strategy
-        strategicValue = 55;
+        // Early game: bases are extremely valuable for income snowball
+        const turn = this.state.turn || 1;
+        if (turn <= 4) {
+          strategicValue = 120;  // High early priority - economic foundation
+        } else if (turn <= 8) {
+          strategicValue = 80;   // Mid priority
+        } else {
+          strategicValue = 55;   // Late game - combat becomes more important
+        }
       }
 
       // Income swing bonus for enemy-owned tiles (denying + gaining = 2x value)
@@ -8837,13 +8845,19 @@ class AIController {
     // Pass 3: Strategic Captures - Economic expansion (moved before combat)
     this.planCaptures(plan, effectiveParams);
 
-    // Pass 4-5: Combat passes - Now only use non-reserved units
+    // Pass 3b: Capture Approach - route infantry toward objectives even if multi-turn
+    this.planCaptureApproach(plan, effectiveParams);
+
+    // Pass 4-5: Combat passes
+    // Always do kill shots (guaranteed value)
+    this.planKillShots(plan, threatMap, effectiveParams, killShotTargets);
+
+    // Combined attacks: full aggression when not building up, opportunistic otherwise
     if (!effectiveParams.shouldBuildUp) {
-      this.planKillShots(plan, threatMap, effectiveParams, killShotTargets);      // Finish wounded + interrupt captures
-      this.planCombinedAttacks(plan, threatMap, effectiveParams, killShotTargets); // Focus fire coordination
+      this.planCombinedAttacks(plan, threatMap, effectiveParams, killShotTargets);
     } else {
-      // Still do kill shots but skip speculative attacks
-      this.planKillShots(plan, threatMap, effectiveParams, killShotTargets);
+      // During buildup, only attack isolated/weak targets (favorable trades)
+      this.planOpportunisticAttacks(plan, threatMap, effectiveParams, killShotTargets);
     }
 
     // Pass 6: Artillery Support - Position indirect fire units
@@ -9032,8 +9046,12 @@ class AIController {
     let reserveRatio = 0.5;  // Default: reserve half for captures
 
     if (economicState) {
-      if (economicState.advantage < -2) {
-        // Behind on economy - reserve more for captures
+      if (economicState.advantage < -1.5) {
+        // Significantly behind on economy - ALL infantry focus on captures
+        // This is critical: economic advantage compounds, must catch up early
+        reserveRatio = 1.0;
+      } else if (economicState.advantage < -0.5) {
+        // Slightly behind - reserve more for captures
         reserveRatio = 0.75;
       } else if (economicState.advantage > 2) {
         // Ahead on economy - can use more for combat
@@ -9645,6 +9663,63 @@ class AIController {
     }
   }
 
+  // Pass 4b: Opportunistic attacks during buildup phase
+  // Only take guaranteed-favorable trades against isolated/damaged enemies
+  planOpportunisticAttacks(plan, threatMap, params, killShotTargets) {
+    const state = this.state;
+
+    // Only target damaged enemies that aren't already being killed
+    const enemies = state.enemyOf(TEAM.AI).filter(e =>
+      e.hp > 0 && e.hp <= 5 && !killShotTargets.has(e.id)
+    );
+
+    for (const enemy of enemies) {
+      // Check if isolated (no friendly units within 2 tiles)
+      const nearbyFriendlies = state.unitsOf(TEAM.PLAYER).filter(u =>
+        u.id !== enemy.id && u.hp > 0 && hexDistance(u, enemy) <= 2
+      ).length;
+
+      if (nearbyFriendlies > 0) continue;  // Not isolated, skip
+
+      // Find our units that can attack
+      const attackers = state.unitsOf(TEAM.AI).filter(u =>
+        !u.spent && u.hp > 0 && !plan.hasActionFor(u.id) &&
+        !this.isReservedForCapture(plan, u.id) &&
+        UnitTypes[u.type].direct
+      );
+
+      for (const unit of attackers) {
+        const reach = state.computeReachable(unit);
+        const ut = UnitTypes[unit.type];
+
+        for (const tile of reach.tiles) {
+          if (plan.isPositionClaimed(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+          if (state.unitAt(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r) &&
+              state.unitAt(tile.q, tile.r).id !== enemy.id) continue;
+
+          const dist = hexDistance(tile, enemy);
+          if (dist < ut.minR || dist > ut.maxR) continue;
+
+          // Calculate trade value
+          const damage = state.expectedDamage(unit, enemy);
+          const counterDmg = UnitTypes[enemy.type].direct ? state.expectedDamage(enemy, unit) : 0;
+
+          // Only take clearly favorable trades (deal more value than we lose)
+          const damageValue = damage * UnitTypes[enemy.type].value / 10;
+          const lossValue = counterDmg * ut.value / 10;
+
+          if (damageValue > lossValue * 1.5) {  // Must be 50% better trade
+            const path = state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
+            const score = damageValue - lossValue;
+            // Priority 75: between kill shots (95) and regular combined (80)
+            plan.addAction(unit, tile, enemy, path, score, 75);
+            break;  // Move on to next enemy
+          }
+        }
+      }
+    }
+  }
+
   // Pass 6: Position artillery for maximum coverage
   planArtillerySupport(plan, threatMap, params) {
     const state = this.state;
@@ -9784,6 +9859,75 @@ class AIController {
           priority = 55;
         }
 
+        plan.addAction(unit, bestTile, null, bestPath, bestScore, priority);
+      }
+    }
+  }
+
+  // Pass 3b: Route infantry toward capture objectives (multi-turn pathing)
+  // This catches infantry that couldn't reach a capture this turn but should still move toward one
+  planCaptureApproach(plan, params) {
+    const state = this.state;
+    // Get infantry without actions (didn't find immediate capture)
+    const infantry = state.unitsOf(TEAM.AI).filter(u =>
+      !u.spent && u.hp > 0 && !plan.hasActionFor(u.id) && UnitTypes[u.type].canCapture
+    );
+
+    if (infantry.length === 0) return;
+    if (!this.objectivePlanner) return;
+
+    // Get uncaptured objectives prioritizing factories and bases
+    const objectives = this.objectivePlanner.getTopTargets(10)
+      .filter(obj => obj.kind === 'factory' || obj.kind === 'base');
+
+    if (objectives.length === 0) return;
+
+    for (const unit of infantry) {
+      const reach = state.computeReachable(unit);
+      let bestTile = null;
+      let bestScore = -Infinity;
+      let bestPath = null;
+
+      // Find best position that moves toward a capture objective
+      for (const obj of objectives) {
+        const currentDist = hexDistance(unit, obj);
+
+        for (const tile of reach.tiles) {
+          if (plan.isPositionClaimed(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+          if (state.unitAt(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+
+          const newDist = hexDistance(tile, obj);
+          if (newDist >= currentDist) continue; // Must get closer
+
+          // Score: objective value * progress made
+          const progress = currentDist - newDist;
+          let score = obj.strategicValue * progress * 0.5;
+
+          // Bonus for factories when we need one
+          if (obj.kind === 'factory' && params.needsFactoryUrgently) {
+            score *= 2;
+          }
+
+          // Terrain defense bonus
+          const terrDef = TerrainTypes[state.tAt(tile.q, tile.r)]?.def ?? 0;
+          score += terrDef * 2;
+
+          // Prefer getting close to higher value objectives
+          if (newDist <= 3) {
+            score += obj.strategicValue * 0.2;
+          }
+
+          if (score > bestScore) {
+            bestScore = score;
+            bestTile = tile;
+            bestPath = state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
+          }
+        }
+      }
+
+      if (bestTile && bestScore > 0) {
+        // Priority 55-60: between immediate captures (70) and generic advance (20)
+        const priority = 58;
         plan.addAction(unit, bestTile, null, bestPath, bestScore, priority);
       }
     }
@@ -10314,8 +10458,19 @@ class AIController {
     }
 
     // Counter enemy composition (always relevant)
-    if (enemyHeavy > composition.aa) {
-      priority.push({ type: "AA", weight: 16, reason: "counter heavy" });
+    // Counter enemy armor with our own armor (NOT AA - AA is anti-air/anti-light)
+    const enemyArmor = enemyComposition.tank + enemyComposition.heavy;
+    const ourArmor = composition.tank + composition.heavy;
+    if (enemyArmor > ourArmor) {
+      priority.push({ type: "TANK", weight: 17, reason: "counter enemy armor" });
+      if (currentFunds >= 12000) {
+        priority.push({ type: "HEAVY", weight: 16, reason: "counter enemy armor" });
+      }
+    }
+
+    // AA only useful against fast light units (RECON)
+    if (enemyComposition.recon > composition.aa && enemyComposition.recon > 0) {
+      priority.push({ type: "AA", weight: 12, reason: "counter recon" });
     }
 
     if (enemyComposition.arty > 0 && composition.recon + composition.tank < enemyComposition.arty * 2) {
