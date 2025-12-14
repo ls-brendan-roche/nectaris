@@ -1789,7 +1789,7 @@ class GameState {
       grid:Array.from(this.grid.entries()),
       owners:Array.from(this.owners.entries()),
       capture:Array.from(this.capture.entries()),
-      units:this.units,
+      units:this.units.map(u=>({...u})),
       nextUnitId:this.nextUnitId,
       turn:this.turn,
       side:this.side,
