@@ -1489,6 +1489,152 @@ function clearAutosave() {
 }
 
 /* =========================
+   Game Logging
+   ========================= */
+class GameLog {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.meta = {
+      version: 1,
+      startTime: null,
+      endTime: null,
+      missionId: null,
+      missionName: null,
+      outcome: null,
+    };
+    this.turns = [];
+    this.currentTurn = null;
+  }
+
+  startGame(mission) {
+    this.reset();
+    this.meta.startTime = new Date().toISOString();
+    this.meta.missionId = mission.id;
+    this.meta.missionName = mission.name;
+  }
+
+  startTurn(turnNumber, side, state) {
+    this.currentTurn = {
+      turnNumber: turnNumber,
+      side: TEAM_NAME[side],
+      startSnapshot: this.captureSnapshot(state),
+      actions: [],
+      aiContext: null,
+    };
+  }
+
+  endTurn(state) {
+    if (this.currentTurn) {
+      this.currentTurn.endSnapshot = this.captureSnapshot(state);
+      this.turns.push(this.currentTurn);
+      this.currentTurn = null;
+    }
+  }
+
+  captureSnapshot(state) {
+    return {
+      turn: state.turn,
+      side: TEAM_NAME[state.side],
+      funds: { player: state.funds[TEAM.PLAYER], ai: state.funds[TEAM.AI] },
+      units: state.units.filter(u => u.hp > 0).map(u => ({
+        id: u.id,
+        type: u.type,
+        team: TEAM_NAME[u.team],
+        hp: u.hp,
+        position: { q: u.q, r: u.r },
+        spent: u.spent,
+        attacked: u.attacked,
+        movementUsed: u.movementUsed,
+        abilities: {
+          dugIn: u.dugIn || false,
+          spotted: u.spotted || null,
+          barrage: u.barrage || false,
+          overrun: u.overrun || false,
+        }
+      })),
+      territory: this.captureTerritory(state),
+      captureProgress: this.captureCaptureProgress(state),
+    };
+  }
+
+  captureTerritory(state) {
+    const territory = { player: { bases: 0, factories: 0, hq: 0 }, ai: { bases: 0, factories: 0, hq: 0 } };
+    for (const [key, terrain] of state.grid.entries()) {
+      const coords = parseKeyQR(key);
+      if (!coords) continue;
+      const owner = state.tileOwner(coords.q, coords.r);
+      if (owner === null) continue;
+      const kind = state.tileKind(coords.q, coords.r);
+      const teamKey = owner === TEAM.PLAYER ? "player" : "ai";
+      if (kind === "base") territory[teamKey].bases++;
+      else if (kind === "factory") territory[teamKey].factories++;
+      else if (kind === "hq") territory[teamKey].hq++;
+    }
+    return territory;
+  }
+
+  captureCaptureProgress(state) {
+    const progress = [];
+    for (const [key, cap] of state.capture.entries()) {
+      if (cap.cp < 10 && cap.team !== null) {
+        const coords = parseKeyQR(key);
+        if (coords) {
+          progress.push({
+            position: { q: coords.q, r: coords.r },
+            capturingTeam: TEAM_NAME[cap.team],
+            progress: 10 - cap.cp,
+          });
+        }
+      }
+    }
+    return progress;
+  }
+
+  logAction(action) {
+    if (this.currentTurn) {
+      this.currentTurn.actions.push(action);
+    }
+  }
+
+  setAIContext(context) {
+    if (this.currentTurn) {
+      this.currentTurn.aiContext = context;
+    }
+  }
+
+  endGame(winner) {
+    this.meta.endTime = new Date().toISOString();
+    this.meta.outcome = winner === TEAM.PLAYER ? "player_victory" : "ai_victory";
+  }
+
+  toJSON() {
+    return {
+      meta: this.meta,
+      turns: this.turns,
+    };
+  }
+
+  download() {
+    const data = JSON.stringify(this.toJSON(), null, 2);
+    const blob = new Blob([data], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const filename = `game-log-${timestamp}.json`;
+
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+}
+
+/* =========================
    Utility
    ========================= */
 const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
@@ -1631,6 +1777,7 @@ class GameState {
     this.winner = null;
     this.log = [];
     this.objective = "";
+    this.gameLog = new GameLog();
   }
 
   toSave() {
@@ -1792,6 +1939,7 @@ class GameState {
 
   startMission(mission) {
     this.reset();
+    this.gameLog.startGame(mission);
     this.mission = mission;
     // size determined by longest row
     this.width = mission.size ?? 16;
@@ -1887,6 +2035,9 @@ class GameState {
   }
 
   startTurnIncomeAndReady() {
+    // Log turn start before any changes
+    this.gameLog.startTurn(this.turn, this.side, this);
+
     // income - iterate over grid Map
     const income = [0,0];
     for (const [key, terrain] of this.grid.entries()) {
@@ -1941,6 +2092,8 @@ class GameState {
 
   endTurn() {
     if (this.gameOver) return;
+    // Log turn end before swapping sides
+    this.gameLog.endTurn(this);
     // finalize captures for side? In this ruleset capture occurs when INF ends action on tile; we process on "wait" or after attack/move end.
     // Here we just swap sides.
     this.side = (this.side===TEAM.PLAYER)?TEAM.AI:TEAM.PLAYER;
@@ -2372,11 +2525,13 @@ class GameState {
     this.capture.set(k, cap);
 
     const kind = this.tileKind(q,r);
+    const completed = cap.cp <= 0;
+
     if (cap.cp > 0) {
       this.addLog(`${TEAM_NAME[unit.team]} INF captures ${kind?.toUpperCase()||"site"} at (${q},${r}) — CP ${cap.cp}/10`, "info");
     }
 
-    if (cap.cp<=0){
+    if (completed){
       this.setTileOwner(q,r, unit.team);
       this.capture.set(k, {cp:10, team:null});
       this.addLog(`${TEAM_NAME[unit.team]} captured ${kind?.toUpperCase()||"site"} at (${q},${r})!`, "good");
@@ -2387,6 +2542,17 @@ class GameState {
         this.addLog(`${TEAM_NAME[unit.team]} captured the HQ — mission complete!`, "good");
       }
     }
+
+    // Log capture action for game replay
+    this.gameLog.logAction({
+      type: "capture",
+      timestamp: new Date().toISOString(),
+      unit: { id: unit.id, type: unit.type, team: TEAM_NAME[unit.team], hp: unit.hp },
+      position: { q: q, r: r },
+      tileKind: kind || "site",
+      captureProgress: 10 - cap.cp,
+      completed: completed,
+    });
   }
 
   checkGameOver(){
@@ -6846,6 +7012,10 @@ class AIController {
       const unit = state.units.find(u => u.id === action.unitId);
       if (!unit || unit.spent || unit.hp <= 0) continue;
 
+      // Set action context for logging
+      controller._currentActionPriority = action.priority;
+      controller._currentActionReasoning = this.getActionReasoning(action);
+
       // Execute move
       if (action.path && action.path.length) {
         await controller.execMove(unit, action.to, action.path, true);
@@ -6855,6 +7025,9 @@ class AIController {
       if (action.attackTargetId) {
         const target = state.units.find(x => x.id === action.attackTargetId && x.hp > 0);
         if (target) {
+          // Calculate expected damage for logging
+          const preview = state.computeDamage(unit, target, action.to || unit, { preview: true });
+          controller._currentExpectedDamage = preview.expected;
           controller.execAttack(unit, target, true);
           renderer.spawnExplosion(renderer.worldPosForTile(state, target.q, target.r), 0xffd166);
         }
@@ -6862,6 +7035,11 @@ class AIController {
         state.applyCaptureIfAny(unit);
       }
       unit.spent = true;
+
+      // Clear action context
+      controller._currentActionPriority = undefined;
+      controller._currentActionReasoning = undefined;
+      controller._currentExpectedDamage = undefined;
 
       saveAutosave(state.toSave());
       ui.renderHUD(state, controller.selection, controller.canUndo());
@@ -7038,7 +7216,100 @@ class AIController {
     // Post-pass: Validate actions with lookahead (use deeper search for critical situations)
     this.validateActionsWithLookahead(plan, threatMap, effectiveParams);
 
+    // Capture AI strategic context for game log
+    this.state.gameLog.setAIContext(this.buildStrategicContextLog(strategicContext, effectiveParams, plan));
+
     return plan;
+  }
+
+  buildStrategicContextLog(ctx, params, plan) {
+    // Build action summary
+    const actionsByType = { attack: 0, move: 0, capture: 0 };
+    for (const action of plan.actions) {
+      if (action.attackTargetId) actionsByType.attack++;
+      else actionsByType.move++;
+    }
+
+    // Get top priorities
+    const sortedActions = [...plan.actions].sort((a, b) => (b.priority || 0) - (a.priority || 0));
+    const topPriorities = sortedActions.slice(0, 5).map(a => {
+      const unit = this.state.units.find(u => u.id === a.unitId);
+      let desc = "unknown action";
+      if (a.attackTargetId) {
+        const target = this.state.units.find(u => u.id === a.attackTargetId);
+        desc = `Attack ${target?.type || "enemy"}#${a.attackTargetId} with ${unit?.type || "unit"}#${a.unitId}`;
+      } else if (a.to) {
+        desc = `Move ${unit?.type || "unit"}#${a.unitId} to (${a.to.q},${a.to.r})`;
+      }
+      return { action: desc, priority: a.priority || 0 };
+    });
+
+    return {
+      posture: ctx.posture,
+      postureReason: this.getPostureReason(ctx),
+      phase: ctx.phase,
+      economy: {
+        ourIncome: ctx._economicState.ourIncome,
+        theirIncome: ctx._economicState.theirIncome,
+        incomeDifferential: ctx._economicState.incomeDifferential,
+        ourFactories: ctx._economicState.ourFactories,
+        theirFactories: ctx._economicState.theirFactories,
+        ourFunds: ctx._economicState.ourFunds,
+        theirFunds: ctx._economicState.theirFunds,
+        advantage: ctx._economicState.advantage,
+      },
+      material: {
+        ourValue: ctx._materialState.ourValue.toFixed(1),
+        theirValue: ctx._materialState.theirValue.toFixed(1),
+        differential: ctx._materialState.differential.toFixed(1),
+        ourCount: ctx._materialState.ourCount,
+        theirCount: ctx._materialState.theirCount,
+        hasCriticalMass: ctx._materialState.hasCriticalMass,
+        hasArtillerySupport: ctx._materialState.hasArtillerySupport,
+        isWinning: ctx._materialState.isWinning,
+        isLosing: ctx._materialState.isLosing,
+        ourComposition: ctx._materialState.ourComposition,
+        theirComposition: ctx._materialState.theirComposition,
+      },
+      captureRace: ctx._captureRace,
+      effectiveParams: {
+        aggression: params.aggression.toFixed(2),
+        capturePriority: params.capturePriority.toFixed(2),
+        shouldBuildUp: params.shouldBuildUp,
+        needsFactoryUrgently: params.needsFactoryUrgently,
+      },
+      planSummary: {
+        totalActions: plan.actions.length,
+        byType: actionsByType,
+        topPriorities: topPriorities,
+      },
+    };
+  }
+
+  getPostureReason(ctx) {
+    switch (ctx.posture) {
+      case 'desperate_defense': return 'HQ under immediate threat';
+      case 'aggressive': return ctx._materialState.isWinning ? 'material advantage with critical mass' : 'winning capture race';
+      case 'economic': return 'economic disadvantage, prioritizing captures';
+      case 'defensive': return 'material disadvantage';
+      case 'buildup': return 'building critical mass before engaging';
+      default: return 'balanced approach';
+    }
+  }
+
+  getActionReasoning(action) {
+    const priority = action.priority || 0;
+    if (priority >= 100) return "guaranteed kill shot";
+    if (priority >= 95) return "interrupt enemy capture";
+    if (priority >= 90) return "high-confidence kill";
+    if (priority >= 80) return "combined arms attack";
+    if (priority >= 70) return "capture objective";
+    if (priority >= 65) return "secure chokepoint";
+    if (priority >= 50) return "strategic capture";
+    if (priority >= 40) return "artillery support positioning";
+    if (priority >= 30) return "defensive retreat";
+    if (priority >= 20) return "advance toward objective";
+    return "positional move";
   }
 
   // URGENT: Capture a factory when we have none - highest priority
@@ -7368,6 +7639,14 @@ class AIController {
           if ((threat >= unit.hp * 0.6) || (threat > 0 && distToHQ <= 3)) {
             ability.execute(unit, state);
             unit.abilityCooldown = ability.cooldown;
+            state.gameLog.logAction({
+              type: "ability",
+              timestamp: new Date().toISOString(),
+              unit: { id: unit.id, type: unit.type, team: "AI", hp: unit.hp },
+              ability: ability.name,
+              position: { q: unit.q, r: unit.r },
+              reasoning: distToHQ <= 3 ? "defending near HQ" : "under significant threat",
+            });
           }
           break;
         }
@@ -7380,6 +7659,14 @@ class AIController {
             if (nearbyEnemies.length >= 2) {
               ability.execute(unit, state);
               unit.abilityCooldown = ability.cooldown;
+              state.gameLog.logAction({
+                type: "ability",
+                timestamp: new Date().toISOString(),
+                unit: { id: unit.id, type: unit.type, team: "AI", hp: unit.hp },
+                ability: ability.name,
+                position: { q: unit.q, r: unit.r },
+                reasoning: `spotting ${nearbyEnemies.length} enemies for artillery`,
+              });
             }
           }
           break;
@@ -7398,6 +7685,14 @@ class AIController {
           if ((inRange.length >= 2 && params.aggression >= 0.5) || inRange.length >= 3) {
             ability.execute(unit, state);
             unit.abilityCooldown = ability.cooldown;
+            state.gameLog.logAction({
+              type: "ability",
+              timestamp: new Date().toISOString(),
+              unit: { id: unit.id, type: unit.type, team: "AI", hp: unit.hp },
+              ability: ability.name,
+              position: { q: unit.q, r: unit.r },
+              reasoning: `${inRange.length} targets in range`,
+            });
           }
           break;
         }
@@ -7416,6 +7711,14 @@ class AIController {
           if (nearbyInf.length > 0 && (params.aggression >= 0.6 || infBlockingPath)) {
             ability.execute(unit, state);
             unit.abilityCooldown = ability.cooldown;
+            state.gameLog.logAction({
+              type: "ability",
+              timestamp: new Date().toISOString(),
+              unit: { id: unit.id, type: unit.type, team: "AI", hp: unit.hp },
+              ability: ability.name,
+              position: { q: unit.q, r: unit.r },
+              reasoning: infBlockingPath ? "infantry blocking path to objective" : "nearby infantry targets",
+            });
           }
           break;
         }
@@ -8485,13 +8788,24 @@ class AIController {
 
       if (!choice) continue;
       const cost = UnitTypes[choice].cost;
+      const builtEntry = priority.find(p => p.type === choice);
       state.funds[team] -= cost;
       const nu = state.addUnit(choice, team, f.q, f.r, true);
       state.addLog(`AI produced ${UnitTypes[choice].name}#${nu.id} at (${f.q},${f.r}).`, "info");
-      builds++;
 
-      // Slightly reduce weight of the type we just built to encourage variety
-      const builtEntry = priority.find(p => p.type === choice);
+      // Log production action for game replay
+      state.gameLog.logAction({
+        type: "production",
+        timestamp: new Date().toISOString(),
+        unit: { id: nu.id, type: choice, team: "AI" },
+        factory: { q: f.q, r: f.r },
+        cost: cost,
+        fundsAfter: state.funds[team],
+        reasoning: builtEntry?.reason || "fallback",
+        productionWeight: builtEntry?.weight || 0,
+      });
+
+      builds++;
       if (builtEntry) builtEntry.weight -= 2;
       priority.sort((a, b) => b.weight - a.weight);
     }
@@ -8772,6 +9086,15 @@ class GameController {
         u.spent = true;
         u.attacked = false;
         u.movedFrom = null;
+
+        // Log wait action for game replay
+        this.state.gameLog.logAction({
+          type: "wait",
+          timestamp: new Date().toISOString(),
+          unit: { id: u.id, type: u.type, team: "Player", hp: u.hp },
+          position: { q: u.q, r: u.r },
+        });
+
         this.clearUndoSnapshot();  // Wait is a commitment action, clear undo
         this.pendingMove = null;
         this.mode="idle";
@@ -8806,6 +9129,16 @@ class GameController {
       if (ability.execute(u, this.state)) {
         // Set cooldown
         u.abilityCooldown = ability.cooldown;
+
+        // Log ability action for game replay
+        this.state.gameLog.logAction({
+          type: "ability",
+          timestamp: new Date().toISOString(),
+          unit: { id: u.id, type: u.type, team: "Player", hp: u.hp },
+          ability: ability.name,
+          position: { q: u.q, r: u.r },
+        });
+
         this.clearUndoSnapshot();  // Abilities are commitment actions
         saveAutosave(this.state.toSave());
         this.updateHighlights();
@@ -8877,6 +9210,17 @@ class GameController {
         this.state.funds[TEAM.PLAYER] -= ut.cost;
         const nu = this.state.addUnit(k, TEAM.PLAYER, q, r, true);
         this.state.addLog(`Player produced ${ut.name}#${nu.id} at (${q},${r}).`, "info");
+
+        // Log production action for game replay
+        this.state.gameLog.logAction({
+          type: "production",
+          timestamp: new Date().toISOString(),
+          unit: { id: nu.id, type: k, team: "Player" },
+          factory: { q: q, r: r },
+          cost: ut.cost,
+          fundsAfter: this.state.funds[TEAM.PLAYER],
+        });
+
         this.toggleProduceMenu(false);
         saveAutosave(this.state.toSave());
         this.renderer.syncUnits(this.state);
@@ -9466,6 +9810,18 @@ class GameController {
     const who = isAI ? "AI" : "Player";
     this.state.addLog(`${who} moved ${UnitTypes[unit.type].name}#${unit.id} to (${to.q},${to.r}).`, "info");
 
+    // Log move action for game replay
+    this.state.gameLog.logAction({
+      type: "move",
+      timestamp: new Date().toISOString(),
+      unit: { id: unit.id, type: unit.type, team: TEAM_NAME[unit.team], hp: unit.hp },
+      from: from,
+      to: { q: to.q, r: to.r },
+      pathLength: path.length,
+      priority: isAI ? this._currentActionPriority : undefined,
+      reasoning: isAI ? this._currentActionReasoning : undefined,
+    });
+
     saveAutosave(this.state.toSave());
     this.updateHighlights();
     this.ui.renderHUD(this.state, this.selection, this.canUndo());
@@ -9540,6 +9896,36 @@ class GameController {
 
     // Clear undo snapshot - attacks are final
     if (!isAI) this.clearUndoSnapshot();
+
+    // Log attack action for game replay
+    this.state.gameLog.logAction({
+      type: "attack",
+      timestamp: new Date().toISOString(),
+      attacker: {
+        id: attacker.id,
+        type: attacker.type,
+        team: TEAM_NAME[attacker.team],
+        hpBefore: beforeA,
+        hpAfter: attacker.hp,
+      },
+      target: {
+        id: target.id,
+        type: target.type,
+        team: TEAM_NAME[target.team],
+        hpBefore: beforeT,
+        hpAfter: target.hp,
+      },
+      damage: {
+        dealt: damageToTarget,
+        received: damageToAttacker,
+        isCrit: res.isCrit,
+      },
+      position: { q: attacker.q, r: attacker.r },
+      wasKill: target.hp <= 0,
+      priority: isAI ? this._currentActionPriority : undefined,
+      reasoning: isAI ? this._currentActionReasoning : undefined,
+      expectedDamage: isAI ? this._currentExpectedDamage : undefined,
+    });
 
     // If killed, remove mesh in sync
     saveAutosave(this.state.toSave());
@@ -9654,6 +10040,9 @@ class GameController {
       ? `You completed <b>${this.state.mission.name}</b>.`
       : `You lost <b>${this.state.mission.name}</b>.`;
 
+    // Finalize game log
+    this.state.gameLog.endGame(winner);
+
     // update progress
     if (won){
       const p=loadProgress();
@@ -9676,6 +10065,7 @@ class GameController {
         <button class="btn small" id="modalMissionSelect">Mission Select</button>
         <button class="btn small" id="modalRestart">Restart</button>
         ${won && nextId!==this.state.mission.id ? `<button class="btn small good" id="modalNext">Next Mission</button>` : ``}
+        <button class="btn small" id="modalDownloadLog" style="margin-left:auto;">Download Log</button>
       </div>
       <div class="warnBox" style="margin-top:10px">
         Tip: Capturing bases and factories fuels your economy. Use terrain defense (+1 forest, +2 mountain) to win trades.
@@ -9686,9 +10076,11 @@ class GameController {
       const ms = document.getElementById("modalMissionSelect");
       const rr = document.getElementById("modalRestart");
       const nn = document.getElementById("modalNext");
+      const dl = document.getElementById("modalDownloadLog");
       if (ms) ms.onclick = ()=>{ this.ui.hideModal(); this.refreshFront(); };
       if (rr) rr.onclick = ()=>{ this.ui.hideModal(); this.startMissionById(this.state.mission.id,false); };
       if (nn) nn.onclick = ()=>{ this.ui.hideModal(); this.startMissionById(nextId,false); };
+      if (dl) dl.onclick = ()=>{ this.state.gameLog.download(); };
     }, 0);
   }
 
