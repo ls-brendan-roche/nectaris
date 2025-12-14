@@ -8916,6 +8916,58 @@ class AIController {
     // Capture AI strategic context for game log
     this.state.gameLog.setAIContext(this.buildStrategicContextLog(strategicContext, effectiveParams, plan));
 
+    // FALLBACK: If plan is empty but units could act, generate basic advance moves
+    if (plan.actions.length === 0) {
+      const availableUnits = this.state.unitsOf(TEAM.AI).filter(u => !u.spent && u.hp > 0);
+      if (availableUnits.length > 0) {
+        console.warn(`[AI] Empty plan - using fallback advances for ${availableUnits.length} units`);
+        const playerHQ = this.getPlayerHQ();
+        const aiHQ = this.getAIHQ();
+
+        for (const unit of availableUnits) {
+          const reach = this.state.computeReachable(unit);
+          let bestTile = null;
+          let bestScore = -Infinity;
+          let bestPath = null;
+
+          for (const tile of reach.tiles) {
+            // Skip current position unless it's the only option
+            if (tile.q === unit.q && tile.r === unit.r) continue;
+            if (this.state.unitAt(tile.q, tile.r)) continue;
+
+            const terrDef = TerrainTypes[this.state.tAt(tile.q, tile.r)]?.def ?? 0;
+            const threat = threatMap.getThreat(tile.q, tile.r);
+
+            // Simple scoring: advance toward enemy HQ, prefer safe terrain
+            let score = terrDef * 2 - threat * 0.5;
+
+            if (playerHQ) {
+              const distToPlayerHQ = hexDistance(tile, playerHQ);
+              const currentDist = hexDistance(unit, playerHQ);
+              score += (currentDist - distToPlayerHQ) * 1.5;  // Bonus for advancing
+            }
+
+            // If unit is wounded, prefer retreating toward own HQ
+            if (unit.hp <= 4 && aiHQ) {
+              const distToAIHQ = hexDistance(tile, aiHQ);
+              const currentDistToAI = hexDistance(unit, aiHQ);
+              score += (currentDistToAI - distToAIHQ) * 2;  // Prioritize safety
+            }
+
+            if (score > bestScore) {
+              bestScore = score;
+              bestTile = tile;
+              bestPath = this.state.reconstructPath(reach.prev, {q: unit.q, r: unit.r}, tile);
+            }
+          }
+
+          if (bestTile) {
+            plan.addAction(unit, bestTile, null, bestPath, bestScore, 10);
+          }
+        }
+      }
+    }
+
     return plan;
   }
 
@@ -8996,6 +9048,8 @@ class AIController {
 
   getActionReasoning(action) {
     const priority = action.priority || 0;
+    if (priority >= 200) return "capture enemy HQ";
+    if (priority >= 120) return "urgent factory capture";
     if (priority >= 100) return "guaranteed kill shot";
     if (priority >= 95) return "interrupt enemy capture";
     if (priority >= 90) return "high-confidence kill";
@@ -9012,13 +9066,21 @@ class AIController {
   // URGENT: Capture a factory when we have none - highest priority
   planUrgentFactoryCapture(plan, params) {
     const state = this.state;
-    const nearestFactory = this.objectivePlanner.getNearestFactory();
+    const nearestFactory = this.objectivePlanner?.getNearestFactory();
 
-    if (!nearestFactory) return;  // No uncaptured factories
+    // Debug logging for factory capture urgency
+    console.log(`[AI DEBUG] Factory urgency check: needsFactoryUrgently=${params.needsFactoryUrgently}, turn=${state.turn}`);
+    console.log(`           nearestFactory=${nearestFactory ? `(${nearestFactory.q},${nearestFactory.r})` : 'none'}`);
+
+    if (!nearestFactory) {
+      console.log(`[AI DEBUG] No uncaptured factories available`);
+      return;
+    }
 
     const infantry = state.unitsOf(TEAM.AI).filter(u =>
       !u.spent && u.hp > 0 && !plan.hasActionFor(u.id) && UnitTypes[u.type].canCapture
     );
+    console.log(`[AI DEBUG] Available infantry for capture: ${infantry.map(u => `INF#${u.id}`).join(', ') || 'none'}`);
 
     // Find the infantry that can reach the factory fastest
     let bestUnit = null;
@@ -9064,7 +9126,11 @@ class AIController {
 
     if (bestUnit && bestTile) {
       // MAXIMUM PRIORITY - we NEED this factory
+      console.log(`[AI DEBUG] Assigning INF#${bestUnit.id} to capture factory at (${nearestFactory.q},${nearestFactory.r})`);
+      console.log(`           Moving to (${bestTile.q},${bestTile.r}), dist=${bestDist}, priority=120`);
       plan.addAction(bestUnit, bestTile, null, bestPath, 1000, 120);
+    } else {
+      console.log(`[AI DEBUG] No infantry could path toward factory`);
     }
   }
 
@@ -9332,12 +9398,64 @@ class AIController {
       // Decide whether to use each ability
       switch (unit.type) {
         case "INF": {
-          // Dig In: Use if under significant threat and not advancing
+          // Dig In: Use ONLY if it would meaningfully improve survival
           const threat = threatMap.getThreat(unit.q, unit.r);
           const aiHQ = this.getAIHQ();
           const distToHQ = hexDistance(unit, aiHQ);
-          // Dig in if: threatened heavily OR defending near HQ
-          if ((threat >= unit.hp * 0.6) || (threat > 0 && distToHQ <= 3)) {
+          const currentTerrDef = TerrainTypes[state.tAt(unit.q, unit.r)]?.def ?? 0;
+
+          // Calculate expected damage with and without Dig In
+          // Dig In provides +2 defense
+          const defWithoutDigIn = currentTerrDef;
+          const defWithDigIn = currentTerrDef + 2;
+
+          // Approximate damage reduction from defense
+          // Each point of defense reduces damage by ~20% (DEFENSE_SCALE_FACTOR)
+          const damageWithout = threat;  // Threat is already expected damage
+          const damageReduction = 0.2 * 2 * threat;  // +2 def * 20% * threat
+          const damageWith = Math.max(0, threat - damageReduction);
+
+          // Check survival outcomes
+          const wouldDieWithout = damageWithout >= unit.hp;
+          const wouldDieWith = damageWith >= unit.hp;
+          const survivalChangesDueToDigIn = wouldDieWithout && !wouldDieWith;
+
+          // Check if retreat is available (don't dig in if we could safely retreat)
+          const reach = state.computeReachable(unit);
+          let canRetreatSafely = false;
+          for (const tile of reach.tiles) {
+            if (tile.q === unit.q && tile.r === unit.r) continue;
+            if (state.unitAt(tile.q, tile.r)) continue;
+            const retreatThreat = threatMap.getThreat(tile.q, tile.r);
+            if (retreatThreat < threat * 0.5) {
+              canRetreatSafely = true;
+              break;
+            }
+          }
+
+          // Decision logic:
+          // 1. If Dig In would save us from death, do it (unless we can retreat safely)
+          // 2. If significantly reduces damage (>3) and near HQ, do it
+          // 3. If near HQ defending with any threat and no safe retreat, do it
+          const significantDamageReduction = damageReduction >= 3;
+          const nearHQDefense = distToHQ <= 3 && threat > 0;
+          const noSafeRetreat = !canRetreatSafely;
+
+          let shouldDigIn = false;
+          let reason = "";
+
+          if (survivalChangesDueToDigIn && noSafeRetreat) {
+            shouldDigIn = true;
+            reason = "would survive due to dig in";
+          } else if (significantDamageReduction && nearHQDefense && noSafeRetreat) {
+            shouldDigIn = true;
+            reason = "significant damage reduction near HQ";
+          } else if (nearHQDefense && noSafeRetreat && threat >= unit.hp * 0.5) {
+            shouldDigIn = true;
+            reason = "defending HQ with no retreat";
+          }
+
+          if (shouldDigIn) {
             ability.execute(unit, state);
             unit.abilityCooldown = ability.cooldown;
             state.gameLog.logAction({
@@ -9346,7 +9464,7 @@ class AIController {
               unit: { id: unit.id, type: unit.type, team: "AI", hp: unit.hp },
               ability: ability.name,
               position: { q: unit.q, r: unit.r },
-              reasoning: distToHQ <= 3 ? "defending near HQ" : "under significant threat",
+              reasoning: reason,
             });
           }
           break;
@@ -9768,6 +9886,9 @@ class AIController {
       !u.spent && u.hp > 0 && !plan.hasActionFor(u.id) && !UnitTypes[u.type].direct
     );
 
+    const enemies = state.enemyOf(TEAM.AI).filter(e => e.hp > 0);
+    const playerHQ = this.getPlayerHQ();
+
     for (const unit of artillery) {
       const reach = state.computeReachable(unit);
       const ut = UnitTypes[unit.type];
@@ -9775,17 +9896,20 @@ class AIController {
       let bestTile = null;
       let bestScore = -Infinity;
       let bestPath = null;
+      let hasCoverage = false;  // Track if any position has enemy coverage
 
       for (const tile of reach.tiles) {
-        if (plan.isPositionClaimed(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
-        if (state.unitAt(tile.q, tile.r) && !(tile.q === unit.q && tile.r === unit.r)) continue;
+        // Skip current position - we want to MOVE, not stay
+        if (tile.q === unit.q && tile.r === unit.r) continue;
+
+        if (plan.isPositionClaimed(tile.q, tile.r)) continue;
+        if (state.unitAt(tile.q, tile.r)) continue;
 
         // Count enemies in range from this position
         let coverage = 0;
         let highValueCoverage = 0;
 
-        for (const enemy of state.enemyOf(TEAM.AI)) {
-          if (enemy.hp <= 0) continue;
+        for (const enemy of enemies) {
           const dist = hexDistance(tile, enemy);
           if (dist >= ut.minR && dist <= ut.maxR) {
             coverage++;
@@ -9793,11 +9917,38 @@ class AIController {
           }
         }
 
+        if (coverage > 0) hasCoverage = true;
+
         // Safety - artillery should avoid threatened positions
         const threat = threatMap.getThreat(tile.q, tile.r);
         const terrDef = TerrainTypes[state.tAt(tile.q, tile.r)]?.def ?? 0;
 
-        const score = coverage * 4 + highValueCoverage * 6 + terrDef * 2 - threat * 1.5;
+        let score = coverage * 4 + highValueCoverage * 6 + terrDef * 2 - threat * 1.5;
+
+        // If no coverage anywhere, score by advancement toward enemies
+        if (coverage === 0) {
+          // Calculate centroid of enemy positions
+          let centroidQ = 0, centroidR = 0;
+          for (const enemy of enemies) {
+            centroidQ += enemy.q;
+            centroidR += enemy.r;
+          }
+          if (enemies.length > 0) {
+            centroidQ /= enemies.length;
+            centroidR /= enemies.length;
+            const distToEnemies = Math.abs(tile.q - centroidQ) + Math.abs(tile.r - centroidR);
+            const currentDist = Math.abs(unit.q - centroidQ) + Math.abs(unit.r - centroidR);
+            // Bonus for advancing toward enemies, but stay safe
+            score += (currentDist - distToEnemies) * 1.5;
+          } else if (playerHQ) {
+            // No enemies visible, advance toward enemy HQ
+            const distToHQ = hexDistance(tile, playerHQ);
+            const currentDistToHQ = hexDistance(unit, playerHQ);
+            score += (currentDistToHQ - distToHQ) * 1.5;
+          }
+          // Prefer staying out of danger when advancing
+          score += terrDef * 2 - threat * 2;
+        }
 
         if (score > bestScore) {
           bestScore = score;
@@ -9806,8 +9957,11 @@ class AIController {
         }
       }
 
-      if (bestTile && bestScore > 0) {
-        plan.addAction(unit, bestTile, null, bestPath, bestScore, 60);
+      // Only require positive score if we have coverage, otherwise accept advancement
+      const minScore = hasCoverage ? 0 : -5;
+      if (bestTile && bestScore > minScore) {
+        const priority = hasCoverage ? 60 : 30;  // Lower priority for pure advancement
+        plan.addAction(unit, bestTile, null, bestPath, bestScore, priority);
       }
     }
   }
@@ -9820,11 +9974,35 @@ class AIController {
     );
 
     // Get capture priority multiplier from strategic context
-    const captureMult = params.capturePriority || 1.0;
+    let captureMult = params.capturePriority || 1.0;
+
+    // === EARLY GAME CAPTURE BOOST ===
+    // In early game, capturing is critical for economy - boost priority
+    if (params.phase === 'early') {
+      captureMult *= 1.4;  // 40% boost in early game
+    }
 
     // Get top strategic objectives from the planner
     const topTargets = this.objectivePlanner ? this.objectivePlanner.getTopTargets(10) : [];
     const targetMap = new Map(topTargets.map(t => [keyQR(t.q, t.r), t]));
+
+    // === FIND NEAREST CAPTURABLE FOR EACH INFANTRY ===
+    // Pre-compute nearest capturable tile for each infantry to give bonus
+    const nearestCapturableMap = new Map();
+    for (const unit of infantry) {
+      let nearestDist = Infinity;
+      let nearestTile = null;
+      for (const target of topTargets) {
+        const dist = hexDistance(unit, target);
+        if (dist < nearestDist) {
+          nearestDist = dist;
+          nearestTile = target;
+        }
+      }
+      if (nearestTile) {
+        nearestCapturableMap.set(unit.id, keyQR(nearestTile.q, nearestTile.r));
+      }
+    }
 
     for (const unit of infantry) {
       const reach = state.computeReachable(unit);
@@ -9877,6 +10055,16 @@ class AIController {
         // Distance penalty (but less harsh than before since strategic value accounts for this)
         const distFromUnit = hexDistance(unit, tile);
         score -= distFromUnit * 0.3;
+
+        // === NEAREST CAPTURABLE BONUS ===
+        // Prioritize the nearest capturable tile for this unit
+        const nearestKey = nearestCapturableMap.get(unit.id);
+        if (nearestKey === tileKey) {
+          score += 25;  // Significant bonus for going to the nearest target
+          if (params.phase === 'early') {
+            score += 15;  // Extra bonus in early game
+          }
+        }
 
         if (score > bestScore) {
           bestScore = score;
@@ -10000,14 +10188,19 @@ class AIController {
       // Special bonus for wounded high-value units
       const preservationBonus = (unit.hp < 7 && ut.value >= 3) ? 30 : 0;
 
-      // Dynamic retreat threshold based on unit value
+      // Dynamic retreat threshold based on unit value AND damage
+      // More valuable + more damaged = lower threshold (more likely to retreat)
       const baseThreshold = 0.6;
-      const valueAdjustment = (ut.value - 2) * 0.05;
-      const damageAdjustment = (unit.hp < 7) ? 0.1 : 0;
-      const retreatThreshold = Math.max(0.3, baseThreshold - valueAdjustment - damageAdjustment);
+      const valueAdjustment = (ut.value - 2) * 0.08;  // Increased from 0.05
+      const damageAdjustment = (unit.hp <= 5) ? 0.15 : ((unit.hp < 7) ? 0.1 : 0);  // More aggressive for badly wounded
+      const criticalAdjustment = (unit.hp <= 3) ? 0.15 : 0;  // Extra retreat pressure when critical
+      const retreatThreshold = Math.max(0.2, baseThreshold - valueAdjustment - damageAdjustment - criticalAdjustment);
 
+      // Expanded retreat conditions - now includes tanks (value >= 3)
       const shouldRetreat = currentThreat > unit.hp * retreatThreshold ||
                            (unit.hp <= 4 && currentThreat > 0) ||
+                           (unit.hp <= 3) ||  // ALWAYS retreat at 3 HP or less, even with 0 threat
+                           (ut.value >= 3 && unit.hp <= 5 && currentThreat > unit.hp * 0.3) ||  // Lowered from value >= 4, hp <= 6
                            (ut.value >= 4 && unit.hp <= 6 && currentThreat > unit.hp * 0.4);
 
       return {
@@ -10064,22 +10257,45 @@ class AIController {
         if (rallyPoint && threatenedUnits.length >= 1) {
           const distToRally = hexDistance(tile, rallyPoint);
           // Strong bonus for grouping up - mutual defense
-          score += Math.max(0, (6 - distToRally)) * 2;
+          score += Math.max(0, (6 - distToRally)) * 3;  // Increased from *2
 
-          // Extra bonus if we'll be adjacent to another retreating ally (only for multiple units)
+          // Extra bonus if we'll be adjacent to another retreating ally
           if (threatenedUnits.length >= 2) {
+            let allyAdjacencyBonus = 0;
             for (const other of threatenedUnits) {
               if (other.unit.id === unit.id) continue;
               const otherAction = plan.actions.find(a => a.unitId === other.unit.id);
               if (otherAction) {
                 const distToAlly = hexDistance(tile, otherAction.to);
-                if (distToAlly <= 2) {
-                  score += 3;  // Mutual support bonus
+                if (distToAlly === 1) {
+                  allyAdjacencyBonus += 8;  // Strong bonus for being adjacent (flanking defense)
+                } else if (distToAlly === 2) {
+                  allyAdjacencyBonus += 4;  // Bonus for being nearby
                 }
               }
             }
+            score += allyAdjacencyBonus;
           }
         }
+
+        // === DEFENSIVE CLUSTERING: Bonus for being near ANY friendly unit ===
+        // Units should group together even when retreating, to enable flanking defense
+        const friendlyUnits = state.unitsOf(TEAM.AI).filter(u => u.hp > 0 && u.id !== unit.id);
+        let clusterBonus = 0;
+        for (const friendly of friendlyUnits) {
+          // Check if friendly is planned to move somewhere
+          const friendlyAction = plan.actions.find(a => a.unitId === friendly.id);
+          const friendlyPos = friendlyAction ? friendlyAction.to : { q: friendly.q, r: friendly.r };
+          const distToFriendly = hexDistance(tile, friendlyPos);
+
+          if (distToFriendly === 1) {
+            clusterBonus += 5;  // Adjacent means flanking bonus in defense
+          } else if (distToFriendly === 2) {
+            clusterBonus += 2;  // Nearby for mutual support
+          }
+        }
+        // Cap cluster bonus to avoid over-stacking
+        score += Math.min(clusterBonus, 15);
 
         // Factor in influence - prefer retreating to safe territory
         if (this.influenceMap) {
@@ -10103,13 +10319,24 @@ class AIController {
         }
       }
 
-      // Adjust minimum score threshold based on unit value
-      const minScoreThreshold = ut.value >= 4 ? 1 : 3;
+      // Adjust minimum score threshold based on unit value AND damage
+      // Critically wounded units should retreat even to marginally better positions
+      let minScoreThreshold;
+      if (unit.hp <= 3) {
+        minScoreThreshold = -5;  // Retreat almost anywhere that isn't worse
+      } else if (unit.hp <= 5 && ut.value >= 3) {
+        minScoreThreshold = 0;   // Accept neutral trades for wounded valuable units
+      } else if (ut.value >= 4) {
+        minScoreThreshold = 1;
+      } else {
+        minScoreThreshold = 3;
+      }
 
       if (bestTile && bestScore > minScoreThreshold) {
         // Higher priority for valuable/damaged units and retreats with a rally point
         const coordBonus = (rallyPoint && threatenedUnits.length >= 1) ? 5 : 0;
-        const retreatPriority = 40 + Math.floor(ut.value * 2) + (unit.hp < 5 ? 10 : 0) + coordBonus;
+        const woundedBonus = (unit.hp <= 3) ? 20 : ((unit.hp < 5) ? 10 : 0);  // Increased priority for critical units
+        const retreatPriority = 40 + Math.floor(ut.value * 2) + woundedBonus + coordBonus;
         plan.addAction(unit, bestTile, null, bestPath, bestScore, retreatPriority);
       }
     }
@@ -10186,6 +10413,32 @@ class AIController {
     const enemies = state.enemyOf(TEAM.AI).filter(e => e.hp > 0);
     const aiUnits = state.unitsOf(TEAM.AI).filter(u => u.hp > 0);
 
+    // === DESPERATE MODE DETECTION ===
+    // When losing badly with few units, commit to a clear strategy instead of wandering
+    const isLosingBadly = this.strategicContext?.losing || false;
+    const isDesperateMode = isLosingBadly && aiUnits.length <= 3;
+
+    let desperateStrategy = null;
+    if (isDesperateMode && playerHQ && aiHQ) {
+      // Calculate average distances to determine best desperate strategy
+      let avgDistToEnemy = 0, avgDistToOwn = 0;
+      for (const unit of aiUnits) {
+        avgDistToEnemy += hexDistance(unit, playerHQ);
+        avgDistToOwn += hexDistance(unit, aiHQ);
+      }
+      avgDistToEnemy /= aiUnits.length;
+      avgDistToOwn /= aiUnits.length;
+
+      // Check if we have offensive capability (non-infantry combat units)
+      const hasOffensiveUnits = aiUnits.some(u => !UnitTypes[u.type].canCapture && UnitTypes[u.type].direct);
+
+      if (avgDistToEnemy < avgDistToOwn && hasOffensiveUnits) {
+        desperateStrategy = 'attack';  // Closer to enemy HQ, go all-in
+      } else {
+        desperateStrategy = 'defend';  // Fall back and turtle
+      }
+    }
+
     for (const unit of units) {
       const reach = state.computeReachable(unit);
       const ut = UnitTypes[unit.type];
@@ -10204,17 +10457,37 @@ class AIController {
         const distToPlayerHQ = hexDistance(tile, playerHQ);
         const distToAIHQ = hexDistance(tile, aiHQ);
 
-        // Push toward player HQ (use map diagonal for dynamic scaling)
-        const mapDiagonal = Math.max(state.width || 15, state.height || 15);
-        let score = (mapDiagonal - distToPlayerHQ) * 0.8 * (params.aggression ?? 1.0);
+        let score;
 
-        // Terrain defense bonus
-        score += terrDef * 1.5;
+        // === DESPERATE MODE SCORING ===
+        if (desperateStrategy === 'attack') {
+          // All-in attack: heavily prioritize advancing toward enemy HQ
+          const currentDist = hexDistance(unit, playerHQ);
+          score = (currentDist - distToPlayerHQ) * 5;  // Strong advancement bonus
+          score += terrDef * 0.5;  // Minor terrain consideration
+          score -= threat * 0.2;   // Accept more risk
+        } else if (desperateStrategy === 'defend') {
+          // Turtle defense: group near our HQ
+          const currentDistToOwn = hexDistance(unit, aiHQ);
+          score = (currentDistToOwn - distToAIHQ) * 3;  // Move toward HQ
+          score += terrDef * 3;    // Prioritize defensive terrain
+          score -= threat * 1;     // Avoid threats
+          // Bonus for being very close to HQ (form a defensive cluster)
+          if (distToAIHQ <= 3) score += 10;
+          if (distToAIHQ <= 2) score += 15;
+        } else {
+          // Normal mode: Push toward player HQ (use map diagonal for dynamic scaling)
+          const mapDiagonal = Math.max(state.width || 15, state.height || 15);
+          score = (mapDiagonal - distToPlayerHQ) * 0.8 * (params.aggression ?? 1.0);
 
-        // Avoid highly threatened tiles
-        score -= threat * 0.5;
+          // Terrain defense bonus
+          score += terrDef * 1.5;
 
-        // If HQ is threatened, pull back to defend
+          // Avoid highly threatened tiles
+          score -= threat * 0.5;
+        }
+
+        // If HQ is threatened, pull back to defend (applies in all modes)
         if (hqThreat.urgent) {
           score += (8 - distToAIHQ) * 2.5;
         }
